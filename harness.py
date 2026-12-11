@@ -157,6 +157,12 @@ input (file and page, sheet, or clause) and state each assumption with its justi
 version early, then improve it. Produce office and binary formats (docx, xlsx, pdf, ifc, ...) with code so they are \
 real files of that format; for xlsx keep inputs, formulas or clear calculation steps, and results. Never leave \
 placeholders, TODOs or empty sections.
+   For design and optimisation work (layouts, routing, sizing, cost minimisation): first write a checker script \
+that tests your design against every hard constraint (safety, code clearances, capacities, geometry clashes, \
+connectivity, feasibility) and every soft one you found, then make a simple compliant design that passes it, and \
+only then optimise the objective (cost, length, material), re-running the checker after every change. A cheap design \
+that breaks one hard constraint scores far less than a compliant one. Where the task asks you to list the \
+requirements you applied, give each with its clause or section and value from the governing document.
 5. Verify: open every deliverable again, check it against each checklist item, re-check the numbers, and make sure \
 the files agree with each other and with your final answer.
 6. You have about {minutes} minutes in total and the time left is shown after tool results. Use the time: depth and \
