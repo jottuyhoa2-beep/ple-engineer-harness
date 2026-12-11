@@ -7,10 +7,18 @@ on:
         description: "model_api for this local run, e.g. gemini/gemini-4-hydrogen"
         required: true
         default: "gemini/gemini-4-hydrogen"
-      judge_model:
-        description: "judge model on the Gemini OpenAI-compatible endpoint"
+      model_base_url:
+        description: "for openai-compatible/<model>: the provider URL"
+        required: false
+        default: "https://integrate.api.nvidia.com/v1"
+      judge_provider:
+        description: "nvidia or gemini"
         required: true
-        default: "gemini-3.8-flash"
+        default: "nvidia"
+      judge_model:
+        description: "judge model name at the judge provider"
+        required: true
+        default: "openai/gpt-oss-120b"
       tasks:
         description: "comma-separated dev task ids (empty = all 29)"
         required: false
@@ -83,14 +91,25 @@ jobs:
       - name: Run task
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          JUDGE_BASE_URL: https://generativelanguage.googleapis.com/v1beta/openai
-          JUDGE_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          MODEL_API: ${{ inputs.model_api }}
+          BASE_URL: ${{ inputs.model_base_url }}
+          JUDGE_PROVIDER: ${{ inputs.judge_provider }}
           JUDGE_MODEL: ${{ inputs.judge_model }}
         run: |
+          if [ "$JUDGE_PROVIDER" = gemini ]; then
+            export JUDGE_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai JUDGE_API_KEY="$GEMINI_API_KEY"
+          else
+            export JUDGE_BASE_URL=https://integrate.api.nvidia.com/v1 JUDGE_API_KEY="$NVIDIA_API_KEY"
+          fi
+          EXTRA=""
+          case "$MODEL_API" in
+            openai-compatible/*) export MODEL_API_KEY="$NVIDIA_API_KEY"; EXTRA="--model-base-url $BASE_URL";;
+          esac
           cd ple
-          uv run python eval/run.py ../entry --tasks "${{ matrix.task }}" --trials 1 --no-export --out ../out || true
-          ls ../out
+          uv run python eval/run.py ../entry --tasks "${{ matrix.task }}" --trials 1 --no-export --out ../out $EXTRA || true
+          ls ../out || true
       - name: Score summary (no task content)
         if: always()
         run: |
