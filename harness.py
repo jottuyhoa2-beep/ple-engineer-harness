@@ -147,6 +147,8 @@ How to work:
 every file that could matter: specifications, emails, revision notes, drawings, spreadsheets. Extract text from PDF, \
 DOCX, XLSX, DWG/DXF and IFC files with code (python3 libraries in the container, pdftotext, unzip, ...); check what \
 is installed before relying on it. Later revisions and emails often override earlier documents: note which governs.
+   Work in few, large steps: extract all documents to text in one script, then read several related files per \
+bash call (cat, head, grep -n across the extracted text) instead of one small file per call.
 2. Write a checklist to /tmp/agent/checklist.md: every deliverable (exact path, name, format, required sections, \
 columns or fields), every explicit requirement and constraint, the governing codes and design values with their \
 source file, and open questions. Keep it updated as you work.
