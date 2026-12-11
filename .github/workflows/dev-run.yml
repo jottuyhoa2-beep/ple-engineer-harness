@@ -72,6 +72,12 @@ jobs:
           sed -i "s#^model_api:.*#model_api: ${{ inputs.model_api }}#" submission.yaml
           git config user.email ci@example.com && git config user.name ci
           git commit -qam "local run model" || true
+      - name: List Gemini models (names only)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          curl -s -H "x-goog-api-key: $GEMINI_API_KEY" "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200" \
+            | python3 -c "import json,sys; print([m['name'] for m in json.load(sys.stdin).get('models',[])])" || true
       - name: Run task
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
