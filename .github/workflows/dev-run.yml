@@ -45,6 +45,8 @@ jobs:
   task:
     needs: plan
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     timeout-minutes: 360
     strategy:
       fail-fast: false
@@ -89,9 +91,23 @@ jobs:
           cd ple
           uv run python eval/run.py ../entry --tasks "${{ matrix.task }}" --trials 1 --no-export --out ../out || true
           ls ../out
-      - uses: actions/upload-artifact@v4
+      - name: Score summary (no task content)
         if: always()
-        with:
-          name: ${{ inputs.tag }}-${{ matrix.task }}
-          path: out/
-          retention-days: 30
+        run: |
+          python3 -c "import json;r=json.load(open('out/results.json'));print(json.dumps(r.get('tasks',r),default=str)[:3000])" || true
+      - name: Encrypt run outputs and push them to a branch
+        if: always()
+        run: |
+          # The repo is public: task files and logs are encrypted to the maintainer's key, never published in clear.
+          rm -rf out/tasks
+          tar czf run.tgz out
+          openssl rand -hex 32 > pass.txt
+          openssl enc -aes-256-cbc -pbkdf2 -salt -in run.tgz -out run.tgz.enc -pass file:pass.txt
+          openssl pkeyutl -encrypt -pubin -inkey entry/.github/run_pub.pem -in pass.txt -out pass.enc
+          rm -f pass.txt run.tgz
+          B="runs/${{ inputs.tag }}-${{ matrix.task }}"
+          mkdir pushdir && mv run.tgz.enc pass.enc pushdir/ && cd pushdir
+          git init -q && git checkout -q -b "$B"
+          git config user.email ci@example.com && git config user.name ci
+          git add -A && git commit -qm "encrypted run outputs"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" "$B"
