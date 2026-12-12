@@ -6,7 +6,7 @@ on:
       model_api:
         description: "model_api for this local run, e.g. gemini/gemini-4-hydrogen"
         required: true
-        default: "gemini/gemini-4-hydrogen"
+        default: "openai-compatible/moonshotai/kimi-k3.1-pro"
       model_base_url:
         description: "for openai-compatible/<model>: the provider URL"
         required: false
@@ -18,7 +18,7 @@ on:
       judge_model:
         description: "judge model name at the judge provider"
         required: true
-        default: "openai/gpt-oss-120b"
+        default: "mistralai/mistral-large-4-1t-a52b"
       tasks:
         description: "comma-separated dev task ids (empty = all 29)"
         required: false
