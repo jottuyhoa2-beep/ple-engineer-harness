@@ -92,6 +92,12 @@ jobs:
         run: |
           curl -s -H "x-goog-api-key: $GEMINI_API_KEY" "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200" \
             | python3 -c "import json,sys; print([m['name'] for m in json.load(sys.stdin).get('models',[])])" || true
+      - name: List NVIDIA models (names only)
+        env:
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+        run: |
+          curl -s -H "Authorization: Bearer $NVIDIA_API_KEY" https://integrate.api.nvidia.com/v1/models \
+            | python3 -c "import json,sys; print(sorted(m['id'] for m in json.load(sys.stdin).get('data',[])))" || true
       - name: Run task
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
