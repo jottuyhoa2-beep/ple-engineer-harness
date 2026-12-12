@@ -80,6 +80,10 @@ jobs:
         run: |
           cd entry
           sed -i "s#^model_api:.*#model_api: ${{ inputs.model_api }}#" submission.yaml
+          case "${{ inputs.model_api }}" in
+            openai-compatible/*) sed -i "/^model_api:/a model_base_url: ${{ inputs.model_base_url }}" submission.yaml;;
+          esac
+          cat submission.yaml
           git config user.email ci@example.com && git config user.name ci
           git commit -qam "local run model" || true
       - name: List Gemini models (names only)
@@ -105,7 +109,7 @@ jobs:
           fi
           EXTRA=""
           case "$MODEL_API" in
-            openai-compatible/*) export MODEL_API_KEY="$NVIDIA_API_KEY"; EXTRA="--model-base-url $BASE_URL";;
+            openai-compatible/*) export MODEL_API_KEY="$NVIDIA_API_KEY"; EXTRA="";;
           esac
           cd ple
           uv run python eval/run.py ../entry --tasks "${{ matrix.task }}" --trials 1 --no-export --out ../out $EXTRA || true
