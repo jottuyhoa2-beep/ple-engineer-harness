@@ -66,6 +66,8 @@ DIRECT_MCP_CHARS = 40_000
 MAX_TOOLS = 128
 KEEP_RECENT_RESULTS = 12
 FINISH_MARGIN_SEC = 180
+# tool calls between checks that a deliverable draft exists
+DRAFT_CHECK_EVERY = int(os.environ.get("DRAFT_CHECK_EVERY", "20"))
 RETRY_WAITS = tuple(
     int(x) for x in os.environ.get("RETRY_WAITS", "5,15,30,60,120,180,300,300,300,300,300,300").split(",")
 )
@@ -857,8 +859,30 @@ class Agent:
     self.responses = MODEL.lower().startswith(RESPONSES_MODELS)
     self.finish_margin = FINISH_MARGIN_SEC
     self.reviews = 0
+    self.tool_calls = 0
+    self.next_draft_check = DRAFT_CHECK_EVERY
     self.max_reviews = int(os.environ.get("REVIEW_PASSES", "2"))
     self.review_min_sec = int(os.environ.get("REVIEW_MIN_SEC", "900"))
+
+  async def draft_note(self) -> str:
+    """Returns a reminder when no deliverable has been written outside /tmp."""
+    try:
+      result = await self.session.exec(
+          "find / -xdev -type f -newer /tmp/agent -not -path '/tmp/*'"
+          " -not -path '/proc/*' -not -path '/sys/*' -not -path '/dev/*'"
+          " -not -path '/root/.*' -not -path '/home/*/.*' 2>/dev/null"
+          " | grep -v -E '/(\\.cache|__pycache__|\\.config)/' | head -5",
+          60,
+      )
+    except taskbridge.TaskError:
+      return ""
+    if (result.get("output") or "").strip():
+      return ""
+    return (
+        "\n[Reminder: no deliverable file has been written yet. Write a"
+        " complete first draft of every deliverable at its required path now,"
+        " then keep improving it.]"
+    )
 
   def wants_review(self) -> bool:
     """Whether to send the model back for a review pass before finishing."""
@@ -975,6 +999,12 @@ class Agent:
         self.messages.append(
             {"role": "tool", "tool_call_id": call["id"], "content": result}
         )
+      self.tool_calls += len(reply.calls)
+      if self.tool_calls >= self.next_draft_check:
+        self.next_draft_check = self.tool_calls + DRAFT_CHECK_EVERY
+        note = await self.draft_note()
+        if note:
+          self.messages[-1]["content"] += note
       left = self.session.time_left()
       if left is not None:
         self.messages[-1]["content"] += f"\n[{int(left // 60)} minutes left]"
@@ -1167,7 +1197,9 @@ class Agent:
         failure = exc
       wait = next(waits, None)
       if wait is None:
-        raise failure
+        # an overloaded or unreachable endpoint: keep waiting while time is left
+        # rather than abandoning the task's work
+        wait = RETRY_WAITS[-1]
       left = self.session.time_left()
       if left is not None and left - wait < reserve:
         await self.session.log(
