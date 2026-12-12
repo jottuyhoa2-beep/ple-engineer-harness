@@ -868,7 +868,7 @@ class Agent:
     """Returns a reminder when no deliverable has been written outside /tmp."""
     try:
       result = await self.session.exec(
-          "find / -xdev -type f -newer /tmp/agent -not -path '/tmp/*'"
+          "find / -xdev -type f -newer /tmp/.harness_start -not -path '/tmp/*'"
           " -not -path '/proc/*' -not -path '/sys/*' -not -path '/dev/*'"
           " -not -path '/root/.*' -not -path '/home/*/.*' 2>/dev/null"
           " | grep -v -E '/(\\.cache|__pycache__|\\.config)/' | head -5",
@@ -899,7 +899,7 @@ class Agent:
     """
     mcp = await self.connect_mcp()
     try:
-      await self.session.exec("mkdir -p /tmp/agent", 30)
+      await self.session.exec("mkdir -p /tmp/agent && touch /tmp/.harness_start", 30)
     except taskbridge.TaskError:
       pass
     left = self.session.time_left()
