@@ -67,7 +67,7 @@ MAX_TOOLS = 128
 KEEP_RECENT_RESULTS = 12
 FINISH_MARGIN_SEC = 180
 RETRY_WAITS = tuple(
-    int(x) for x in os.environ.get("RETRY_WAITS", "5,15,30,60,120").split(",")
+    int(x) for x in os.environ.get("RETRY_WAITS", "5,15,30,60,120,180,300,300,300,300,300,300").split(",")
 )
 # How endpoints word an error saying the conversation no longer fits (xAI's:
 # "maximum prompt length is N but the request contains M tokens"). OpenAI's
@@ -174,7 +174,8 @@ When the work is done, answer without calling a tool: a concise engineering summ
 the key results with units, the governing criteria and code clauses, the main assumptions, and how each task \
 requirement was met. That answer is graded together with your files."""
 
-REVIEW_PROMPT = """Before you finish, do an independent review as the checking engineer who must sign this work. \
+REVIEW_PROMPT = """If any deliverable is not yet written in full, keep working with your tools until it is. \
+Once every deliverable is complete, do an independent review as the checking engineer who must sign this work. \
 Re-read the task statement word by word and your checklist, then open every deliverable file from disk (do not rely \
 on memory). For each requirement, deliverable, field and constraint, decide: met, partly met, or missing. Re-run or \
 spot-check the key calculations (inputs from the source documents, units, code clause and edition, arithmetic, \
