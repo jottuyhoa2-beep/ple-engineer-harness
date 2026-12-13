@@ -1890,6 +1890,14 @@ async def solve(session: taskbridge.Session) -> str:
       f" {len(session.mcp_servers)} MCP server(s)",
       file=sys.stderr,
   )
+  budget = float(os.environ.get("TIME_BUDGET_SEC") or 0)
+  if budget > 0:
+    # the harness's own time budget: finish well before the task's limit
+    import time  # pylint: disable=g-import-not-at-top
+    own = time.monotonic() + budget
+    session.deadline = own if session.deadline is None else min(
+        session.deadline, own
+    )
   return await Agent(session).run()
 
 
