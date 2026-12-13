@@ -68,6 +68,8 @@ KEEP_RECENT_RESULTS = 12
 FINISH_MARGIN_SEC = 180
 # tool calls between checks that a deliverable draft exists
 DRAFT_CHECK_EVERY = int(os.environ.get("DRAFT_CHECK_EVERY", "20"))
+# ... or this many seconds, whichever comes first
+DRAFT_CHECK_SEC = int(os.environ.get("DRAFT_CHECK_SEC", "1500"))
 RETRY_WAITS = tuple(
     int(x) for x in os.environ.get("RETRY_WAITS", "5,15,30,60,120,180,300,300,300,300,300,300").split(",")
 )
@@ -861,6 +863,9 @@ class Agent:
     self.reviews = 0
     self.tool_calls = 0
     self.next_draft_check = DRAFT_CHECK_EVERY
+    self.next_draft_time = float("inf")
+    self.draft_seen = False
+    self.start_left = None
     self.max_reviews = int(os.environ.get("REVIEW_PASSES", "2"))
     self.review_min_sec = int(os.environ.get("REVIEW_MIN_SEC", "900"))
 
@@ -877,7 +882,17 @@ class Agent:
     except taskbridge.TaskError:
       return ""
     if (result.get("output") or "").strip():
+      self.draft_seen = True
       return ""
+    left = self.session.time_left()
+    late = left is not None and self.start_left and left < 0.6 * self.start_left
+    if late:
+      return (
+          "\n[URGENT: a large part of the time is gone and no deliverable file"
+          " exists yet. Stop analysing. Write every required deliverable now,"
+          " complete and in its required format and path, with the results you"
+          " already have; refine it afterwards.]"
+      )
     return (
         "\n[Reminder: no deliverable file has been written yet. Write a"
         " complete first draft of every deliverable at its required path now,"
@@ -903,6 +918,10 @@ class Agent:
     except taskbridge.TaskError:
       pass
     left = self.session.time_left()
+    self.start_left = left
+    self.next_draft_time = (
+        asyncio.get_running_loop().time() + DRAFT_CHECK_SEC
+    )
     # time kept for the final summary: FINISH_MARGIN_SEC, or a quarter of a
     # short task's time
     self.finish_margin = (
@@ -1000,8 +1019,13 @@ class Agent:
             {"role": "tool", "tool_call_id": call["id"], "content": result}
         )
       self.tool_calls += len(reply.calls)
-      if self.tool_calls >= self.next_draft_check:
+      now = asyncio.get_running_loop().time()
+      if not self.draft_seen and (
+          self.tool_calls >= self.next_draft_check
+          or now >= self.next_draft_time
+      ):
         self.next_draft_check = self.tool_calls + DRAFT_CHECK_EVERY
+        self.next_draft_time = now + DRAFT_CHECK_SEC
         note = await self.draft_note()
         if note:
           self.messages[-1]["content"] += note
