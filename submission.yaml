@@ -5,5 +5,5 @@ install: >-
   && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
 serve: /opt/harness/venv/bin/python {src}/serve.py
 env:
-  TIME_BUDGET_SEC: "14400"
+  TIME_BUDGET_SEC: "12600"
   COMPACT_AT_TOKENS: "400000"
