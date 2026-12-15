@@ -32,6 +32,8 @@ import asyncio
 import json
 import os
 import posixpath
+import random
+import time
 import re
 import sys
 import types
@@ -70,6 +72,13 @@ FINISH_MARGIN_SEC = 180
 DRAFT_CHECK_EVERY = int(os.environ.get("DRAFT_CHECK_EVERY", "20"))
 # ... or this many seconds, whichever comes first
 DRAFT_CHECK_SEC = int(os.environ.get("DRAFT_CHECK_SEC", "1500"))
+# Free API endpoints throttle requests per minute per key, shared by every
+# task running at once: pace our own calls, and on a 429 retry soon with jitter
+# instead of backing off for minutes (long backoffs let busier jobs starve us).
+MIN_CALL_SEC = float(os.environ.get("MIN_CALL_SEC", "0"))
+RATE_WAIT_MAX = int(os.environ.get("RATE_WAIT_MAX", "60"))
+_last_call = [0.0]
+
 RETRY_WAITS = tuple(
     int(x) for x in os.environ.get("RETRY_WAITS", "5,15,30,60,120,180,300,300,300,300,300,300").split(",")
 )
@@ -1201,6 +1210,10 @@ class Agent:
     waits = iter(RETRY_WAITS)
     while True:
       try:
+        gap = _last_call[0] + MIN_CALL_SEC - time.monotonic()
+        if gap > 0:
+          await asyncio.sleep(gap)
+        _last_call[0] = time.monotonic()
         reply = await self.stream(self.messages, tool_choice, reserve, head)
         if reply.finish is None:
           raise StreamCut("the stream ended without a finish reason")
@@ -1219,7 +1232,10 @@ class Agent:
       # a connection error, a timeout, or a stream that errored or ended early
       except (openai.APIError, StreamCut) as exc:
         failure = exc
-      wait = next(waits, None)
+      if isinstance(failure, openai.APIStatusError) and failure.status_code == 429:
+        wait = random.randint(max(5, RATE_WAIT_MAX // 6), RATE_WAIT_MAX)
+      else:
+        wait = next(waits, None)
       if wait is None:
         # an overloaded or unreachable endpoint: keep waiting while time is left
         # rather than abandoning the task's work
