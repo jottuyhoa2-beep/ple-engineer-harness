@@ -142,7 +142,7 @@ jobs:
           openssl pkeyutl -encrypt -pubin -inkey entry/.github/run_pub.pem -in pass.txt -out pass.enc
           rm -f pass.txt run.tgz
           B="runs/${{ inputs.tag }}-${{ matrix.task }}"
-          mkdir pushdir && mv run.tgz.enc pass.enc pushdir/ && cd pushdir
+          mkdir pushdir && split -b 90m -d run.tgz.enc pushdir/run.tgz.enc.part && rm run.tgz.enc && mv pass.enc pushdir/ && cd pushdir  # GitHub file limit 100 MB
           git init -q && git checkout -q -b "$B"
           git config user.email ci@example.com && git config user.name ci
           git add -A && git commit -qm "encrypted run outputs"
