@@ -1,0 +1,18 @@
+name: probe-api
+on: workflow_dispatch
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Probe NVIDIA chat models (status + rate-limit headers only)
+        env:
+          K: ${{ secrets.NVIDIA_API_KEY }}
+        run: |
+          for m in z-ai/glm-5.3-flash moonshotai/kimi-k3.1-pro nvidia/nemotron-3-ultra-550b-a55b minimaxai/minimax-m3.1-flash; do
+            echo "== $m"
+            curl -s -o body.txt -D h.txt -w "%{http_code}\n" https://integrate.api.nvidia.com/v1/chat/completions \
+              -H "Authorization: Bearer $K" -H "Content-Type: application/json" \
+              -d "{\"model\":\"$m\",\"messages\":[{\"role\":\"user\",\"content\":\"Say OK\"}],\"max_tokens\":8}" --max-time 120
+            grep -i -E "ratelimit|retry-after|x-.*limit" h.txt || true
+            head -c 300 body.txt; echo
+          done
