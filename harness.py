@@ -33,6 +33,7 @@ import json
 import os
 import posixpath
 import random
+import shlex
 import time
 import re
 import sys
@@ -882,10 +883,12 @@ class Agent:
     """Returns a reminder when no deliverable has been written outside /tmp."""
     try:
       result = await self.session.exec(
-          "find / -xdev -type f -newer /tmp/.harness_start -not -path '/tmp/*'"
-          " -not -path '/proc/*' -not -path '/sys/*' -not -path '/dev/*'"
-          " -not -path '/root/.*' -not -path '/home/*/.*' 2>/dev/null"
-          " | grep -v -E '/(\\.cache|__pycache__|\\.config)/' | head -5",
+          # only the task's own folders: system paths (apt, pip, logs) change
+          # too and would hide a missing deliverable
+          f"find {shlex.quote(self.session.workdir or '/filesystem')} /output"
+          " /outputs /app /filesystem /submission /deliverables -type f -newer"
+          " /tmp/.harness_start -not -path '*/.*' -not -path '*/__pycache__/*'"
+          " 2>/dev/null | head -5",
           60,
       )
     except taskbridge.TaskError:
