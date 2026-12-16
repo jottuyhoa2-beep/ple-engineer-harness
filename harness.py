@@ -1041,6 +1041,9 @@ class Agent:
         note = await self.draft_note()
         if note:
           self.messages[-1]["content"] += note
+          await self.session.log(f"draft check: nudge sent ({note.strip()[:40]})")
+        elif self.draft_seen:
+          await self.session.log("draft check: deliverable file found")
       left = self.session.time_left()
       if left is not None:
         self.messages[-1]["content"] += f"\n[{int(left // 60)} minutes left]"
