@@ -172,7 +172,10 @@ source file, and open questions. Keep it updated as you work.
 and cross-check key results a second way (hand estimate, alternative method, or bounds). Cite the source of each \
 input (file and page, sheet, or clause) and state each assumption with its justification.
 4. Write each deliverable exactly where, under the name and in the format the task asks for. Write a first complete \
-version early, then improve it. Produce office and binary formats (docx, xlsx, pdf, ifc, ...) with code so they are \
+version early, then improve it. When the task supplies a document to edit or complete (guide or master \
+specification, template, model, drawing, workbook, previous revision), copy that file and edit it in place: keep all \
+of its original text, structure and content except what must change, and only add, delete or modify what the task \
+requires. A rewritten, summarised or shortened version is not recognised as the deliverable. Produce office and binary formats (docx, xlsx, pdf, ifc, ...) with code so they are \
 real files of that format; for xlsx keep inputs, formulas or clear calculation steps, and results. Never leave \
 placeholders, TODOs or empty sections.
    For design and optimisation work (layouts, routing, sizing, cost minimisation): first write a checker script \
@@ -190,7 +193,10 @@ checked, copy document id, revision, clause and value exactly as written in the 
 exact columns the task names, and list only requirements you actually applied (record superseded or rejected ones \
 where the task says, not in the register). Then check each row's value against the source text with a script.
 5. Verify: open every deliverable again, check it against each checklist item, re-check the numbers, and make sure \
-the files agree with each other and with your final answer.
+the files agree with each other and with your final answer. Validate every machine-read file with a real parser: \
+re-open docx/xlsx/pdf/json/csv with code; for IFC run ifcopenshell.validate (schema and EXPRESS rules) and fix every \
+error. An invalid file scores zero: when editing a given model keep its IfcProject, units and contexts, change it \
+with ifcopenshell.api rather than raw text, and never write an IFC from scratch when one was supplied.
 6. You have about {minutes} minutes in total and the time left is shown after tool results. Use the time: depth and \
 verification win points, but always keep a complete deliverable on disk.
 
@@ -886,6 +892,7 @@ class Agent:
     self.next_draft_time = float("inf")
     self.draft_seen = False
     self.start_left = None
+    self.no_file_pushes = 0
     self.max_reviews = int(os.environ.get("REVIEW_PASSES", "3"))
     self.review_min_sec = int(os.environ.get("REVIEW_MIN_SEC", "900"))
 
@@ -1008,6 +1015,29 @@ class Agent:
               ),
           })
           continue
+        if (
+            visible(reply.text)
+            and not self.draft_seen
+            and self.no_file_pushes < 2
+            and (left is None or left > self.finish_margin + 300)
+        ):
+          note = await self.draft_note()
+          if not self.draft_seen:
+            # wanting to stop with no deliverable on disk: the final answer
+            # alone is rarely what is graded
+            self.no_file_pushes += 1
+            self.messages.append({
+                "role": "user",
+                "content": (
+                    "No deliverable file has been written in the task folders"
+                    " yet, and the reply alone is not the deliverable. Write"
+                    " every deliverable the task asks for now, at its exact"
+                    " path (for example under output/ if the task names it)"
+                    " and in its required format, then finish."
+                ),
+            })
+            await self.session.log("finish refused: no deliverable on disk")
+            continue
         if visible(reply.text) and self.wants_review():
           self.reviews += 1
           extra = ""
