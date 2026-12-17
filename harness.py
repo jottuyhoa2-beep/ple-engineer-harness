@@ -194,7 +194,9 @@ exact columns the task names, and list only requirements you actually applied (r
 where the task says, not in the register). Then check each row's value against the source text with a script.
 5. Verify: open every deliverable again, check it against each checklist item, re-check the numbers, and make sure \
 the files agree with each other and with your final answer. Validate every machine-read file with a real parser: \
-re-open docx/xlsx/pdf/json/csv with code; for IFC run ifcopenshell.validate (schema and EXPRESS rules) and fix every \
+re-open docx/xlsx/pdf/json/csv with code; if a deliverable is a script or program the grader will run, run it \
+yourself end to end in a fresh process exactly as specified (same entry point, working directory and arguments) and \
+check what it produces, since the installed library versions decide which API calls work; for IFC run ifcopenshell.validate (schema and EXPRESS rules) and fix every \
 error. An invalid file scores zero: when editing a given model keep its IfcProject, units and contexts, change it \
 with ifcopenshell.api rather than raw text, and never write an IFC from scratch when one was supplied.
 6. You have about {minutes} minutes in total and the time left is shown after tool results. Use the time: depth and \
