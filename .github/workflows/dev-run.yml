@@ -99,6 +99,8 @@ jobs:
           curl -s -H "Authorization: Bearer $NVIDIA_API_KEY" https://integrate.api.nvidia.com/v1/models \
             | python3 -c "import json,sys; print(sorted(m['id'] for m in json.load(sys.stdin).get('data',[])))" || true
       - name: Run task
+        # leave time for the encrypted push below even when the run is slow
+        timeout-minutes: 320
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
@@ -121,11 +123,11 @@ jobs:
           uv run python eval/run.py ../entry --tasks "${{ matrix.task }}" --trials 1 --no-export --out ../out $EXTRA || true
           ls ../out || true
           # Judge calls share the free API rate limit with the agents; if grading failed, wait and regrade from the saved deliverables.
-          for i in 1 2 3; do
+          for i in 1; do
             grep -q "grader failed" ../out/results.json 2>/dev/null || break
             echo "grader failed; regrade attempt $i after wait"
-            sleep $((300*i))
-            uv run python eval/run.py --regrade ../out || true
+            sleep 300
+            timeout 2700 uv run python eval/run.py --regrade ../out || true
           done
       - name: Score summary (no task content)
         if: always()
