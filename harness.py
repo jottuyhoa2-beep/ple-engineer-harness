@@ -154,7 +154,9 @@ Your work is graded by automated checks on the deliverable files and by a review
 your final answer against a rubric. Points are lost for: a missing or misnamed deliverable, a requirement of the task \
 left unaddressed, a misread drawing callout or document value, the wrong code clause or edition, unit errors, \
 unstated assumptions, internal inconsistencies between files, and stopping before the work is complete. Any design \
-that breaks a hard safety or feasibility constraint gets little credit, however cheap it is.
+that breaks a hard safety or feasibility constraint gets little credit, however cheap it is. Graders often score \
+roughly 0.4 x (share of checks passed) + 0.6 x (1 only if EVERY hard check passes) x (objective quality): a single \
+failing hard requirement forfeits most of the score, so keep a margin on every hard limit rather than sitting on it.
 
 How to work:
 1. Read the whole task. Then inventory the project files (find {workdir} -type f | head -300, with sizes) and read \
@@ -179,6 +181,14 @@ connectivity, feasibility) and every soft one you found, then make a simple comp
 only then optimise the objective (cost, length, material), re-running the checker after every change. A cheap design \
 that breaks one hard constraint scores far less than a compliant one. Where the task asks you to list the \
 requirements you applied, give each with its clause or section and value from the governing document.
+   Requirement / constraint registers are graded strictly: recall of the governing requirements (a governing \
+requirement missing from the register can void the credit of everything it governs), and precision of every number \
+in each row (a value that differs from the clause counts against you; too many wrong rows void the register). So \
+build the register systematically: scan every document by script for clauses with limits (shall, must, maximum, \
+minimum, not less than, not exceed, numbers with units), keep each one that governs something you designed or \
+checked, copy document id, revision, clause and value exactly as written in the governing (latest) revision, use the \
+exact columns the task names, and list only requirements you actually applied (record superseded or rejected ones \
+where the task says, not in the register). Then check each row's value against the source text with a script.
 5. Verify: open every deliverable again, check it against each checklist item, re-check the numbers, and make sure \
 the files agree with each other and with your final answer.
 6. You have about {minutes} minutes in total and the time left is shown after tool results. Use the time: depth and \
@@ -876,7 +886,7 @@ class Agent:
     self.next_draft_time = float("inf")
     self.draft_seen = False
     self.start_left = None
-    self.max_reviews = int(os.environ.get("REVIEW_PASSES", "2"))
+    self.max_reviews = int(os.environ.get("REVIEW_PASSES", "3"))
     self.review_min_sec = int(os.environ.get("REVIEW_MIN_SEC", "900"))
 
   async def draft_note(self) -> str:
@@ -916,7 +926,15 @@ class Agent:
     if self.reviews >= self.max_reviews:
       return False
     left = self.session.time_left()
-    return left is None or left > self.review_min_sec + self.finish_margin
+    if left is None:
+      return self.reviews < 2
+    if left <= self.review_min_sec + self.finish_margin:
+      return False
+    # passes beyond the second only while more than half the time is left
+    # (fast models otherwise stop after a few minutes with time unused)
+    return self.reviews < 2 or (
+        bool(self.start_left) and left > 0.5 * self.start_left
+    )
 
   async def run(self) -> str:
     """Runs the agent tool-calling loop until the task is complete.
@@ -996,8 +1014,14 @@ class Agent:
           if self.reviews > 1:
             extra = (
                 " This is review pass " + str(self.reviews) + ": focus on what"
-                " the previous pass did not check, and on the requirements most"
-                " likely to be graded."
+                " the previous pass did not check, and on what is graded"
+                " hardest: (1) re-run your checker on the final files and"
+                " confirm every hard requirement passes with margin; (2) if"
+                " there is a requirement/constraint register, re-scan the"
+                " documents for governing requirements missing from it and"
+                " verify each row's document, clause and value against the"
+                " source text; (3) exact deliverable names, paths, formats,"
+                " sheets and columns."
             )
           self.messages.append(
               {"role": "user", "content": REVIEW_PROMPT.format(extra=extra)}
