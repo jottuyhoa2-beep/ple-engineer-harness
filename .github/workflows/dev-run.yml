@@ -18,7 +18,7 @@ on:
       judge_model:
         description: "judge model name at the judge provider"
         required: true
-        default: "z-ai/glm-5.3-flash"
+        default: "minimaxai/minimax-m3.1-flash"
       tasks:
         description: "comma-separated dev task ids (empty = all 29)"
         required: false
