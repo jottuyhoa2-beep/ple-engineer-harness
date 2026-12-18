@@ -175,7 +175,9 @@ input (file and page, sheet, or clause) and state each assumption with its justi
 version early, then improve it. When the task supplies a document to edit or complete (guide or master \
 specification, template, model, drawing, workbook, previous revision), copy that file and edit it in place: keep all \
 of its original text, structure and content except what must change, and only add, delete or modify what the task \
-requires. A rewritten, summarised or shortened version is not recognised as the deliverable. Produce office and binary formats (docx, xlsx, pdf, ifc, ...) with code so they are \
+requires. A rewritten, summarised or shortened version is not recognised as the deliverable: check with difflib \
+that your edited file still contains most of the original text (similar length, typically over 80 percent of the \
+original lines unchanged) before you finish. Produce office and binary formats (docx, xlsx, pdf, ifc, ...) with code so they are \
 real files of that format; for xlsx keep inputs, formulas or clear calculation steps, and results. Never leave \
 placeholders, TODOs or empty sections.
    For design and optimisation work (layouts, routing, sizing, cost minimisation): first write a checker script \
@@ -196,8 +198,10 @@ where the task says, not in the register). Then check each row's value against t
 the files agree with each other and with your final answer. Validate every machine-read file with a real parser: \
 re-open docx/xlsx/pdf/json/csv with code; if a deliverable is a script or program the grader will run, run it \
 yourself end to end in a fresh process exactly as specified (same entry point, working directory and arguments) and \
-check what it produces, since the installed library versions decide which API calls work; for IFC run ifcopenshell.validate (schema and EXPRESS rules) and fix every \
-error. An invalid file scores zero: when editing a given model keep its IfcProject, units and contexts, change it \
+check what it produces, since the installed library versions decide which API calls work; for IFC run the schema and EXPRESS-rule validator and fix every error (python3 -c "import \
+ifcopenshell,ifcopenshell.validate as v; f=ifcopenshell.open('PATH'); l=v.json_logger(); \
+v.validate(f,l,express_rules=True); print(len(l.statements), l.statements[:5])"), and check that every element \
+you created has a Body representation that ifcopenshell.geom can tessellate. An invalid file scores zero: when editing a given model keep its IfcProject, units and contexts, change it \
 with ifcopenshell.api rather than raw text, and never write an IFC from scratch when one was supplied.
 6. You have about {minutes} minutes in total and the time left is shown after tool results. Use the time: depth and \
 verification win points, but always keep a complete deliverable on disk.
