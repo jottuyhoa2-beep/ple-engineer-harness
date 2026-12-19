@@ -899,6 +899,8 @@ class Agent:
     self.draft_seen = False
     self.start_left = None
     self.no_file_pushes = 0
+    self.path_pushes = 0
+    self.required: list[str] = []
     self.max_reviews = int(os.environ.get("REVIEW_PASSES", "3"))
     self.review_min_sec = int(os.environ.get("REVIEW_MIN_SEC", "900"))
 
@@ -934,6 +936,43 @@ class Agent:
         " then keep improving it.]"
     )
 
+  async def required_paths(self) -> list[str]:
+    """Output paths the task names (with a folder) that do not exist yet."""
+    text = self.session.instruction or ""
+    found = []
+    for m in re.finditer(r"`([^`\s]+/[^`\s/]+\.[A-Za-z0-9]{1,5})`", text):
+      path = m.group(1)
+      if path not in found and "*" not in path and "<" not in path:
+        found.append(path)
+    if not found:
+      return []
+    cmd = "; ".join(
+        f"[ -e {shlex.quote(p if p.startswith("/") else posixpath.join(self.session.workdir or "/", p))} ] || echo {shlex.quote(p)}"
+        for p in found[:40]
+    )
+    try:
+      result = await self.session.exec(cmd, 30)
+    except taskbridge.TaskError:
+      return []
+    missing = set((result.get("output") or "").split())
+    # files already present at the start are inputs, not deliverables
+    return [p for p in found[:40] if p in missing]
+
+  async def missing_outputs(self) -> list[str]:
+    """Required output paths still absent from disk."""
+    if not self.required:
+      return []
+    cmd = "; ".join(
+        f"[ -e {shlex.quote(p if p.startswith("/") else posixpath.join(self.session.workdir or "/", p))} ] || echo {shlex.quote(p)}"
+        for p in self.required
+    )
+    try:
+      result = await self.session.exec(cmd, 30)
+    except taskbridge.TaskError:
+      return []
+    gone = set((result.get("output") or "").split())
+    return [p for p in self.required if p in gone]
+
   def wants_review(self) -> bool:
     """Whether to send the model back for a review pass before finishing."""
     if self.reviews >= self.max_reviews:
@@ -960,6 +999,9 @@ class Agent:
       await self.session.exec("mkdir -p /tmp/agent && touch /tmp/.harness_start", 30)
     except taskbridge.TaskError:
       pass
+    self.required = await self.required_paths()
+    if self.required:
+      await self.session.log(f"required outputs: {len(self.required)} path(s)")
     left = self.session.time_left()
     self.start_left = left
     self.next_draft_time = (
@@ -1043,6 +1085,24 @@ class Agent:
                 ),
             })
             await self.session.log("finish refused: no deliverable on disk")
+            continue
+        if visible(reply.text) and self.path_pushes < 3 and (
+            left is None or left > self.finish_margin + 120
+        ):
+          missing = await self.missing_outputs()
+          if missing:
+            self.path_pushes += 1
+            self.messages.append({
+                "role": "user",
+                "content": (
+                    "These output paths named in the task do not exist on disk"
+                    " (relative to " + str(self.session.workdir) + "): "
+                    + ", ".join(missing)
+                    + ". A file at any other path is not graded. Create each"
+                    " one at exactly that path (check with ls), then finish."
+                ),
+            })
+            await self.session.log(f"finish refused: {len(missing)} required path(s) missing")
             continue
         if visible(reply.text) and self.wants_review():
           self.reviews += 1
