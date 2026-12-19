@@ -9,7 +9,7 @@ jobs:
           K: ${{ secrets.NVIDIA_API_KEY }}
         run: |
           set +e
-          for m in minimaxai/minimax-m3.1-flash nvidia/nemotron-3-ultra-550b-a55b moonshotai/kimi-k3.1-pro z-ai/glm-5.3-flash deepseek-ai/deepseek-v4-flash qwen/qwen3.6-397b-a17b; do
+          for m in nvidia/nemotron-3.5-super-vl-120b-a12b stepfun-ai/step-5-preview qwen/qwen4-35b-a3b thinkingmachines/inkling-2-small nvidia/nemotron-3.5-lightning-30b-a3b moonshotai/kimi-k3.1-pro minimaxai/minimax-m3.1-flash; do
             echo "== $m"
             curl -s -o body.txt -D h.txt -w "%{http_code}\n" https://integrate.api.nvidia.com/v1/chat/completions \
               -H "Authorization: Bearer $K" -H "Content-Type: application/json" \
