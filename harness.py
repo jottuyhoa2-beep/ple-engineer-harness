@@ -1346,9 +1346,18 @@ class Agent:
         await self.record(reply)
         return reply
       except openai.APIStatusError as exc:
-        if exc.status_code == 400 and await self.remedy(str(exc)):
+        degraded = exc.status_code == 400 and "DEGRADED" in str(exc)
+        if (
+            exc.status_code == 400
+            and not degraded
+            and await self.remedy(str(exc))
+        ):
           continue
-        if not (exc.status_code in (404, 408, 409, 429) or exc.status_code >= 500):
+        if not (
+            degraded
+            or exc.status_code in (404, 408, 409, 429)
+            or exc.status_code >= 500
+        ):
           raise
         failure = exc
       except StreamBadRequest as exc:
