@@ -3,6 +3,10 @@ name: dev-run
 on:
   workflow_dispatch:
     inputs:
+      local_model:
+        description: "self-host this Hugging Face GGUF (repo:quant) on the runner as agent and judge; model_api must be openai-compatible/<name>"
+        required: false
+        default: ""
       model_api:
         description: "model_api for this local run, e.g. gemini/gemini-4-hydrogen"
         required: true
@@ -80,7 +84,10 @@ jobs:
         run: |
           cd entry
           sed -i "s#^model_api:.*#model_api: ${{ inputs.model_api }}#" submission.yaml
-          case "${{ inputs.model_api }}" in
+          case "${{ inputs.local_model && 'local' || inputs.model_api }}" in
+            local)  # a small context and short outputs suit a CPU server
+              sed -i 's/^  COMPACT_AT_TOKENS:.*/  COMPACT_AT_TOKENS: "40000"/' submission.yaml
+              echo '  MAX_OUTPUT_TOKENS: "8000"' >> submission.yaml;;
             openai-compatible/*)
               sed -i "/^model_api:/a model_base_url: ${{ inputs.model_base_url }}" submission.yaml
               echo '  MIN_CALL_SEC: "4"' >> submission.yaml;;  # the free endpoint limits requests per minute
@@ -88,13 +95,22 @@ jobs:
           cat submission.yaml
           git config user.email ci@example.com && git config user.name ci
           git commit -qam "local run model" || true
+      - name: Serve the local model
+        if: inputs.local_model != ''
+        run: |
+          docker run -d --name llm -p 8080:8080 ghcr.io/ggml-org/llama.cpp:server -hf "${{ inputs.local_model }}" --no-mmproj \
+            --host 0.0.0.0 --port 8080 -c 65536 -np 1 -t 4 --jinja --alias "$(basename "${{ inputs.model_api }}")"
+          for i in $(seq 180); do curl -sf localhost:8080/health && break; sleep 5; done
+          curl -sf localhost:8080/v1/models | head -c 400; free -g
       - name: List Gemini models (names only)
+        if: inputs.local_model == ''
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           curl -s -H "x-goog-api-key: $GEMINI_API_KEY" "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200" \
             | python3 -c "import json,sys; print([m['name'] for m in json.load(sys.stdin).get('models',[])])" || true
       - name: List NVIDIA models (names only)
+        if: inputs.local_model == ''
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
         run: |
@@ -111,14 +127,18 @@ jobs:
           BASE_URL: ${{ inputs.model_base_url }}
           JUDGE_PROVIDER: ${{ inputs.judge_provider }}
           JUDGE_MODEL: ${{ inputs.judge_model }}
+          LOCAL_MODEL: ${{ inputs.local_model }}
         run: |
-          if [ "$JUDGE_PROVIDER" = gemini ]; then
+          if [ -n "$LOCAL_MODEL" ]; then
+            unset GEMINI_API_KEY NVIDIA_API_KEY JUDGE_MODEL  # the local server is agent and judge; nothing leaves the runner
+          elif [ "$JUDGE_PROVIDER" = gemini ]; then
             export JUDGE_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai JUDGE_API_KEY="$GEMINI_API_KEY"
           else
             export JUDGE_BASE_URL=https://integrate.api.nvidia.com/v1 JUDGE_API_KEY="$NVIDIA_API_KEY"
           fi
           EXTRA=""
-          case "$MODEL_API" in
+          case "${LOCAL_MODEL:+local}$MODEL_API" in
+            local*) export MODEL_API_KEY=local; EXTRA="--model-base-url http://localhost:8080/v1";;
             openai-compatible/*) export MODEL_API_KEY="$NVIDIA_API_KEY"; EXTRA="";;
           esac
           cd ple
@@ -129,7 +149,7 @@ jobs:
             grep -q "grader failed" ../out/results.json 2>/dev/null || break
             echo "grader failed; regrade attempt $i after wait"
             sleep 300
-            timeout 2700 uv run python eval/run.py --regrade ../out || true
+            timeout 2700 uv run python eval/run.py --regrade ../out $EXTRA || true
           done
       - name: Score summary (no task content)
         if: always()
@@ -140,6 +160,7 @@ jobs:
         run: |
           # The repo is public: task files and logs are encrypted to the maintainer's key, never published in clear.
           rm -rf out/tasks
+          docker logs llm > out/llm.log 2>&1 || true
           tar czf run.tgz out
           openssl rand -hex 32 > pass.txt
           openssl enc -aes-256-cbc -pbkdf2 -salt -in run.tgz -out run.tgz.enc -pass file:pass.txt
