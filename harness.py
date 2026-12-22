@@ -805,21 +805,161 @@ def action_answer(text: str) -> str:
   )
 
 
-def read_action(text: str) -> tuple[str, str, str] | None:
-  """Parses the first JSON action in `text`: (action, target, text) or None."""
-  start = text.find("{")
-  if start < 0:
-    return None
+# other names models give the actions
+ACTION_NAMES = {
+    "final": "finish",
+    "final_answer": "finish",
+    "answer": "finish",
+    "done": "finish",
+    "complete": "finish",
+    "shell": "bash",
+    "exec": "bash",
+    "run": "bash",
+    "container.exec": "bash",
+    "write": "write_file",
+    "read": "read_file",
+}
+
+
+def loads_cut(text: str) -> dict[str, Any] | None:
+  """Parses the JSON object `text` starts with, repairing a lost tail.
+
+  The repair only closes an object after its last complete member, so a command
+  or file content that was itself cut short is never accepted.
+  """
+  decoder = json.JSONDecoder(strict=False)
   try:
-    obj, _ = json.JSONDecoder(strict=False).raw_decode(text[start:])
+    obj, _ = decoder.raw_decode(text)
+    return obj if isinstance(obj, dict) else None
   except ValueError:
-    return None
-  if not isinstance(obj, dict) or not isinstance(obj.get("text", ""), str):
-    return None
-  action, target = str(obj.get("action", "")), str(obj.get("target", ""))
-  if action not in ACTION_SCHEMA["properties"]["action"]["enum"]:
-    return None
-  return action, target.strip(), obj.get("text", "")
+    pass
+  body = text.rstrip()
+  # a tail cut inside the closing "end" member, or right before it
+  cut = re.search(r',\s*(?:"(?:e(?:nd?)?"?(?:\s*:\s*"?[^"{}]*)?)?)?$', body)
+  for candidate in [body] + ([body[: cut.start()]] if cut else []):
+    for closer in ("}", "]}"):
+      try:
+        obj, _ = decoder.raw_decode(candidate + closer)
+      except ValueError:
+        continue
+      if isinstance(obj, dict):
+        return obj
+  return None
+
+
+def read_action(text: str) -> tuple[str, str, str] | None:
+  """Reads one JSON action from a reply: (action, target, text) or None.
+
+  Accepts what servers and models get slightly wrong: harmony tokens around the
+  object, a lost tail, other action names, `cmd` lists, and a final answer in
+  plain prose.
+  """
+  tagged = bool(HARMONY.search(text))
+  parts = [p for p in HARMONY.split(text) if p.strip()] if tagged else [text]
+  for part in parts:
+    start = part.find("{")
+    if start < 0:
+      continue
+    obj = loads_cut(part[start:])
+    if obj is None:
+      continue
+    action = str(obj.get("action", "")).strip()
+    action = ACTION_NAMES.get(action.lower(), action)
+    target, value = obj.get("target") or "", obj.get("text")
+    if action in ACTION_SCHEMA["properties"]["action"]["enum"]:
+      if action == "read_file" or isinstance(value, str):
+        return action, str(target).strip(), value if isinstance(value, str) else ""
+      continue
+    leak = leaked_call("<|message|>" + json.dumps(obj), {"bash", "write_file", "read_file"})
+    if leak:
+      args = json.loads(leak[1])
+      if leak[0] == "bash":
+        return "bash", str(args.get("timeout_sec") or ""), args["command"]
+      if all(isinstance(v, str) for v in args.values()):
+        return leak[0], args["path"], args.get("content", "")
+  prose = text.strip()
+  if (
+      not tagged
+      and len(prose) > 80
+      and prose[0] not in "{["
+      and sum(c.isalpha() for c in prose) > 0.5 * len(prose)
+  ):
+    return "finish", "", prose
+  return None
+
+
+# Lists what the task container offers, so the model does not have to find out.
+ENV_PROBE = r"""
+python3 - <<'PY'
+import importlib.util as u, shutil
+mods = "docx openpyxl pptx pandas numpy scipy matplotlib reportlab fitz pypdf pdfplumber PIL ezdxf ifcopenshell yaml lxml".split()
+cmds = "pdftotext pdftoppm libreoffice soffice pandoc zip unzip jq tesseract node".split()
+print("python modules:", ", ".join(m for m in mods if u.find_spec(m)) or "none of the usual ones")
+print("not installed:", ", ".join(m for m in mods if not u.find_spec(m)) or "-")
+print("commands:", ", ".join(c for c in cmds if shutil.which(c)) or "none of the usual ones")
+PY
+"""
+
+# Opens every file written during the task and prints one line per broken file.
+FILE_CHECK = r"""
+find %s -type f -newer /tmp/.harness_start -not -path '*/.*' -not -path '*/__pycache__/*' 2>/dev/null | sort -u | head -200 > /tmp/.harness_new
+python3 - <<'PY'
+import json, os, re, zipfile
+import xml.etree.ElementTree as ET
+def check(p):
+    ext = p.rsplit(".", 1)[-1].lower()
+    if os.path.getsize(p) == 0:
+        return "is empty (0 bytes)"
+    if ext in ("docx", "xlsx", "pptx", "zip"):
+        if not zipfile.is_zipfile(p):
+            return "is not a real ." + ext + " file (it must be a zip container; text was written into it)"
+        z = zipfile.ZipFile(p)
+        if z.testzip():
+            return "has a corrupt member " + z.testzip()
+        if ext == "zip":
+            return None if z.namelist() else "contains no files"
+        for n in z.namelist():
+            if n.endswith((".xml", ".rels")):
+                try:
+                    ET.fromstring(z.read(n))
+                except ET.ParseError as e:
+                    return "has malformed XML in " + n + " (" + str(e) + "), so it does not open"
+        if ext == "docx":
+            try:
+                import docx
+            except ImportError:
+                docx = None
+            if docx:
+                docx.Document(p)
+            text = re.sub(r"<[^>]+>", "", z.read("word/document.xml").decode("utf-8", "replace"))
+            if len(text.strip()) < 200:
+                return "holds almost no text"
+        if ext == "xlsx":
+            try:
+                import openpyxl
+            except ImportError:
+                return None
+            wb = openpyxl.load_workbook(p)
+            if not any(c.value is not None for ws in wb.worksheets for r in ws.iter_rows() for c in r):
+                return "has no filled cell"
+    elif ext == "pdf":
+        with open(p, "rb") as f:
+            if not f.read(1024).lstrip().startswith(b"%%PDF"):
+                return "is not a real PDF file"
+    elif ext in ("json", "geojson"):
+        json.load(open(p, encoding="utf-8"))
+    elif ext == "py":
+        compile(open(p, encoding="utf-8").read(), p, "exec")
+for p in open("/tmp/.harness_new").read().splitlines():
+    try:
+        bad = check(p)
+    except Exception as e:
+        bad = "does not open (" + type(e).__name__ + ": " + str(e)[:160] + ")"
+    if bad:
+        print("- " + p + " " + bad)
+PY
+"""
+MAX_BROKEN_PUSHES = 5
 
 
 class MCPServer(taskbridge.MCPClient):
@@ -1089,6 +1229,7 @@ class Agent:
     )
     self.json_schema = True  # until the endpoint refuses response_format
     self.no_file_pushes = 0
+    self.broken_pushes = 0
     self.review_calls = None  # tool_calls when the last review was asked for
     self.idle_reviews = 0
     self.path_pushes = 0
@@ -1150,6 +1291,19 @@ class Agent:
     # files already present at the start are inputs, not deliverables
     return [p for p in found[:40] if p in missing]
 
+  async def broken_files(self) -> str:
+    """Lists files written during the task that do not open, one per line."""
+    folders = (
+        f"{shlex.quote(self.session.workdir or '/filesystem')} /output /outputs"
+        " /app /filesystem /submission /deliverables"
+    )
+    try:
+      result = await self.session.exec(FILE_CHECK % folders, 120)
+    except taskbridge.TaskError:
+      return ""
+    lines = (result.get("output") or "").splitlines()
+    return "\n".join(x for x in lines if x.startswith("- "))[:3000]
+
   async def missing_outputs(self) -> list[str]:
     """Required output paths still absent from disk."""
     if not self.required:
@@ -1191,6 +1345,15 @@ class Agent:
       await self.session.exec("mkdir -p /tmp/agent && touch /tmp/.harness_start", 30)
     except taskbridge.TaskError:
       pass
+    env = ""
+    try:
+      found = (await self.session.exec(ENV_PROBE, 60)).get("output") or ""
+      if "python modules:" in found:
+        env = "\n\n[Task container: " + "; ".join(
+            x for x in found.strip().splitlines()[:3]
+        ) + ". No network access.]"
+    except taskbridge.TaskError:
+      pass
     self.required = await self.required_paths()
     if self.required:
       await self.session.log(f"required outputs: {len(self.required)} path(s)")
@@ -1215,7 +1378,7 @@ class Agent:
                 minutes=int(left / 60) if left else "unlimited",
             ),
         },
-        {"role": "user", "content": self.session.instruction},
+        {"role": "user", "content": self.session.instruction + env},
     ]
     # head: the text of an answer cut off at the output limit
     nudges, head = 0, ""
@@ -1315,6 +1478,27 @@ class Agent:
                 ),
             })
             await self.session.log(f"finish refused: {len(missing)} required path(s) missing")
+            continue
+        if (
+            visible(reply.text)
+            and self.broken_pushes < MAX_BROKEN_PUSHES
+            and (left is None or left > self.finish_margin + 120)
+        ):
+          broken = await self.broken_files()
+          if broken:
+            self.broken_pushes += 1
+            self.messages.append({
+                "role": "user",
+                "content": (
+                    "These files you wrote do not open, so they would be graded"
+                    " as empty:\n" + broken + "\nWrite each one again with a"
+                    " library that produces the format (python-docx, openpyxl,"
+                    " reportlab, json), re-open it to check, then finish."
+                ),
+            })
+            await self.session.log(
+                f"finish refused: {broken.count(chr(10)) + 1} broken file(s)"
+            )
             continue
         if (
             visible(reply.text)
