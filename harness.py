@@ -636,6 +636,63 @@ def chat_usage(usage: Any) -> Any:
   )
 
 
+HARMONY = re.compile(r"<\|(?:start|end|channel|message|call|constrain|return)\|>")
+# times a text-only turn is sent back while no deliverable is on disk
+MAX_NO_FILE_PUSHES = int(os.environ.get("MAX_NO_FILE_PUSHES", "12"))
+# times an answer to a review prompt that ran no tool is sent back, per review
+MAX_IDLE_REVIEW_PUSHES = 2
+
+
+def leaked_call(text: str, names: set[str]) -> tuple[str, str] | None:
+  """Recovers a tool call an endpoint returned as plain text.
+
+  gpt-oss models write calls in the harmony format, and some servers pass a
+  malformed one through as the reply's text, which would otherwise read as the
+  final answer. Only a reply that is nothing but such a call counts.
+
+  Args:
+    text: The reply's text.
+    names: The names of the tools offered.
+
+  Returns:
+    The tool name and its JSON arguments, or None.
+  """
+  tagged = bool(HARMONY.search(text))
+  target = re.search(r"to=(?:functions\.)?([\w.-]+)", text) if tagged else None
+  body = HARMONY.split(text)[-1].strip() if tagged else text.strip()
+  if tagged and not body:  # a trailing <|call|>
+    parts = [p.strip() for p in HARMONY.split(text) if p.strip()]
+    body = parts[-1] if parts else ""
+  try:
+    args = json.loads(body)
+  except ValueError:
+    return None
+  if not isinstance(args, dict):
+    return None
+  name = target.group(1) if target else ""
+  if name not in names:
+    command = args.get("command", args.get("cmd"))
+    if isinstance(command, list) and command:
+      # container.exec style: ["bash", "-lc", "..."]
+      command = (
+          command[-1]
+          if len(command) == 3 and str(command[1]).startswith("-")
+          else shlex.join(map(str, command))
+      )
+    if isinstance(command, str):
+      name, args = "bash", {
+          "command": command,
+          **{k: v for k, v in args.items() if k == "timeout_sec"},
+      }
+    elif {"path", "old_text", "new_text"} <= set(args):
+      name = "edit_file"
+    elif {"path", "content"} <= set(args):
+      name = "write_file"
+    elif set(args) == {"path"}:
+      name = "read_file"
+  return (name, json.dumps(args)) if name in names else None
+
+
 class MCPServer(taskbridge.MCPClient):
   """Client wrapper for a single task MCP server and its discovered tools."""
 
@@ -899,6 +956,8 @@ class Agent:
     self.draft_seen = False
     self.start_left = None
     self.no_file_pushes = 0
+    self.review_calls = None  # tool_calls when the last review was asked for
+    self.idle_reviews = 0
     self.path_pushes = 0
     self.required: list[str] = []
     self.max_reviews = int(os.environ.get("REVIEW_PASSES", "3"))
@@ -1040,6 +1099,22 @@ class Agent:
       # what it streamed is the answer if the summary call fails too
       except CutOff:
         return await self.finish("Time is almost up.")
+      if not reply.calls and not head and reply.text:
+        leak = leaked_call(reply.text, {t["function"]["name"] for t in self.tools})
+        if leak:
+          await self.session.log(f"recovered a {leak[0]} call returned as text")
+          reply.text, reply.finish = "", "tool_calls"
+          reply.calls[0] = {
+              "id": f"recovered_{self.tool_calls}",
+              "name": leak[0],
+              "arguments": leak[1],
+              "extra": {},
+              "function_extra": {},
+          }
+        elif HARMONY.search(reply.text):
+          # a broken call or stray control tokens: never an answer
+          await self.session.log("dropped a reply with raw control tokens")
+          reply.text = ""
       arguments = [parse_arguments(call) for call in reply.calls.values()]
       if reply.text or reply.calls:
         # A turn with neither (its output went to hidden reasoning, or a content
@@ -1066,7 +1141,7 @@ class Agent:
         if (
             visible(reply.text)
             and not self.draft_seen
-            and self.no_file_pushes < 2
+            and self.no_file_pushes < MAX_NO_FILE_PUSHES
             and (left is None or left > self.finish_margin + 300)
         ):
           note = await self.draft_note()
@@ -1081,7 +1156,9 @@ class Agent:
                     " yet, and the reply alone is not the deliverable. Write"
                     " every deliverable the task asks for now, at its exact"
                     " path (for example under output/ if the task names it)"
-                    " and in its required format, then finish."
+                    " and in its required format, then finish. If work is"
+                    " still open, go on with it: call a tool in this reply"
+                    " instead of describing the next step."
                 ),
             })
             await self.session.log("finish refused: no deliverable on disk")
@@ -1104,8 +1181,26 @@ class Agent:
             })
             await self.session.log(f"finish refused: {len(missing)} required path(s) missing")
             continue
+        if (
+            visible(reply.text)
+            and self.review_calls == self.tool_calls
+            and self.idle_reviews < MAX_IDLE_REVIEW_PUSHES
+            and (left is None or left > self.finish_margin + 300)
+        ):
+          self.idle_reviews += 1
+          self.messages.append({
+              "role": "user",
+              "content": (
+                  "You answered the review without opening a file or running a"
+                  " check. Do the review with tool calls: re-open each"
+                  " deliverable, run the checks, fix what fails, then finish."
+              ),
+          })
+          await self.session.log("review sent back: no tool was called")
+          continue
         if visible(reply.text) and self.wants_review():
           self.reviews += 1
+          self.review_calls, self.idle_reviews = self.tool_calls, 0
           extra = ""
           if self.reviews > 1:
             extra = (
@@ -1124,7 +1219,7 @@ class Agent:
           )
           await self.session.log(f"review pass {self.reviews}")
           continue
-        if visible(reply.text) or nudges >= 2:
+        if visible(reply.text) or nudges >= 5:
           return text or self.session.final_message
         nudges += 1  # only consecutive empty turns end the run
         self.messages.append({
