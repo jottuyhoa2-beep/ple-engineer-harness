@@ -133,6 +133,8 @@ jobs:
             google-cloud/*)
               # Dev-only: serve the declared google-cloud model from the Kaggle Model Proxy (tools/kaggle_relay.py).
               export RELAY_KEY=$(openssl rand -hex 24) RELAY_USAGE_LOG=$PWD/relay_usage.jsonl
+              [ -n "$KAGGLE_API_TOKEN" ] || { echo "KAGGLE_API_TOKEN secret is missing"; exit 1; }
+              python3 entry/tools/kaggle_relay.py --check || { echo "Kaggle proxy auth failed"; exit 1; }
               (python3 entry/tools/kaggle_relay.py --port 4000 > relay.log 2>&1 &)
               sleep 5; cat relay.log
               export MODEL_PROXY_URL=http://localhost:4000 MODEL_PROXY_KEY="$RELAY_KEY";;
