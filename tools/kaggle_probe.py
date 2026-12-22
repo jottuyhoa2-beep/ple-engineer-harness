@@ -72,17 +72,24 @@ def real(tool="bash", rem="", key="command"):
   return m
 
 
-H = {**B, "reasoning_effort": "high"}
-PY = fn("python", "Run Python code in the task container; print results.", code=S)
-V = {
-    "h4": {**H, "messages": real(), "tools": harness.TOOLS},
-    "h4_rem": {**H, "messages": real(rem=REM), "tools": harness.TOOLS},
-    "h1": {**H, "messages": real(), "tools": [BASH]},
-    "h1_rem": {**H, "messages": real(rem=REM), "tools": [BASH]},
-    "h1_med": {**H, "messages": real(), "tools": [BASH], "reasoning_effort": "medium"},
-    "h_py": {**H, "messages": real(), "tools": [BASH, PY]},
-    "h_exec": {**H, "messages": real("exec"), "tools": [fn("exec", "Run a bash command in the task container.", command=S)]},
-}
+H = {**B, "reasoning_effort": "high", "tools": [BASH]}
+PARTS = [x for x in SYS.split("\n\n") if x.strip()]
+
+
+def with_sys(text):
+  m = convo("bash")
+  m[0]["content"] = text
+  return {**H, "messages": m}
+
+
+SHORT = "You are an engineer working in a Linux container through tools. Inspect the files, then write the deliverable."
+V = {"short": with_sys(SHORT)}
+for i, x in enumerate(PARTS):
+  print(f"PART {i} {len(x)} chars: {x[:70]!r}")
+  V[f"upto{i}"] = with_sys("\n\n".join(PARTS[:i + 1]))
+  V[f"only{i}"] = with_sys(SHORT + "\n\n" + x)
+V["user_role"] = with_sys(SHORT)
+V["user_role"]["messages"][1]["content"] = SYS + "\n\n# Task\n" + V["user_role"]["messages"][1]["content"]
 
 
 def ask(body):
@@ -104,13 +111,13 @@ def ask(body):
 
 
 N = int(sys.argv[1]) if len(sys.argv) > 1 else 10
-with cf.ThreadPoolExecutor(8) as ex:
+with cf.ThreadPoolExecutor(16) as ex:
   futs = {(v, i): ex.submit(ask, copy.deepcopy(b)) for v, b in V.items() for i in range(N)}
 shown = collections.Counter()
 for v in V:
   got = [futs[v, i].result() for i in range(N)]
   print(f"RESULT {v:10s}", dict(collections.Counter(k for k, _ in got)))
-  for k, raw in got:
+  for k, raw in got[:0]:
     if shown[v, k] < 1 and k != "call":
       shown[v, k] += 1
       print("   sample", k, raw)
