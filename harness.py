@@ -219,6 +219,24 @@ safety factors and limits), check that the files are consistent with one another
 reviewer would mark up. Then fix every problem you find in the files. When the review is done and the files are \
 fixed, answer again without calling a tool with your final summary.{extra}"""
 
+CONFLICT_PROMPT = """Before the final review, read the record as an adversary would. Project files often disagree \
+with each other, and requests often rest on a premise that the primary documents do not support. Do this with your \
+tools, on the extracted text of ALL supplied documents, and keep the result in /tmp/agent/conflicts.md:
+1. Reconcile: for every value, date, revision, elevation, load, dimension, limit, name and status that appears in \
+more than one place (text, tables, notes, details, spreadsheets, emails), list each source with its exact value. \
+Mark every disagreement, however small, and decide which source governs and why.
+2. Challenge premises: list each claim made by the request, emails, notes and earlier memos (such as already \
+checked, complies, can be carried forward, no change, conservative). Take none as true: verify each against the \
+primary source or your own calculation, and write supported, contradicted or not verifiable.
+3. Look for what is absent: a calculation, approval, permit, agreement, right, test, sheet, revision or input that \
+the conclusion needs and the record does not contain. Say plainly that it is missing.
+4. Check scope and routing: who must decide, be told or sign, what must be held until an open item is closed, and \
+what the deliverable must not claim.
+Then correct the deliverables. State each finding that matters where the reader will see it, with both values and \
+their sources, its effect on the conclusion, and the action needed; reverse any conclusion that relied on a claim \
+you could not support. Do not invent conflicts, and do not pad the deliverable with trivial ones. When the files \
+are corrected, answer again without calling a tool with your summary."""
+
 MCP_DIRECT = """
 
 The task also offers its own tools (the functions named <server>__<tool>)."""
@@ -1230,6 +1248,7 @@ class Agent:
     self.json_schema = True  # until the endpoint refuses response_format
     self.no_file_pushes = 0
     self.broken_pushes = 0
+    self.moved = False  # told once that files are in the wrong folder
     self.review_calls = None  # tool_calls when the last review was asked for
     self.idle_reviews = 0
     self.path_pushes = 0
@@ -1301,8 +1320,44 @@ class Agent:
       result = await self.session.exec(FILE_CHECK % folders, 120)
     except taskbridge.TaskError:
       return ""
-    lines = (result.get("output") or "").splitlines()
-    return "\n".join(x for x in lines if x.startswith("- "))[:3000]
+    lines = [
+        x
+        for x in (result.get("output") or "").splitlines()
+        if x.startswith("- ")
+    ]
+    return "\n".join(lines)[:3000]
+
+  async def misplaced_files(self) -> str:
+    """Finds files in /output(s) when the task means a folder of its own.
+
+    A task that says `output/` without a leading slash means the folder in the
+    working directory; files at the root of the container are not collected.
+    """
+    task, workdir = self.session.instruction, self.session.workdir or ""
+    if workdir in ("", "/"):
+      return ""
+    for name in ("output", "outputs"):
+      if re.search(rf"(?<![\w./-])/{name}\b", task) or not re.search(
+          rf"(?<![\w/-])(?:\./)?{name}/", task
+      ):
+        continue
+      try:
+        result = await self.session.exec(
+            f"find /{name} -type f -newer /tmp/.harness_start 2>/dev/null"
+            " | head -20",
+            30,
+        )
+      except taskbridge.TaskError:
+        return ""
+      found = (result.get("output") or "").strip()
+      if found:
+        return (
+            f"The task's {name}/ folder is {posixpath.join(workdir, name)}, but"
+            f" you wrote to /{name}, which is not collected:\n{found}\nCopy"
+            " these files there (keep the names), check with ls, and use only"
+            " that folder from now on."
+        )
+    return ""
 
   async def missing_outputs(self) -> list[str]:
     """Required output paths still absent from disk."""
@@ -1484,6 +1539,12 @@ class Agent:
             and self.broken_pushes < MAX_BROKEN_PUSHES
             and (left is None or left > self.finish_margin + 120)
         ):
+          misplaced = await self.misplaced_files()
+          if misplaced and not self.moved:
+            self.moved = True
+            self.messages.append({"role": "user", "content": misplaced})
+            await self.session.log("finish refused: files in the wrong folder")
+            continue
           broken = await self.broken_files()
           if broken:
             self.broken_pushes += 1
@@ -1520,8 +1581,12 @@ class Agent:
         if visible(reply.text) and self.wants_review():
           self.reviews += 1
           self.review_calls, self.idle_reviews = self.tool_calls, 0
+          if self.reviews == 1 and self.max_reviews > 1:
+            self.messages.append({"role": "user", "content": CONFLICT_PROMPT})
+            await self.session.log("review pass 1 (conflicts and premises)")
+            continue
           extra = ""
-          if self.reviews > 1:
+          if self.reviews > 2:
             extra = (
                 " This is review pass " + str(self.reviews) + ": focus on what"
                 " the previous pass did not check, and on what is graded"
