@@ -3,17 +3,32 @@ on: workflow_dispatch
 jobs:
   probe:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      G: ${{ secrets.GEMINI_API_KEY }}
     steps:
-      - name: Probe NVIDIA chat models (status + rate-limit headers only)
-        env:
-          K: ${{ secrets.NVIDIA_API_KEY }}
+      - name: Probe Gemini API models that entries may declare (status, limits, tool calls)
         run: |
-          set +e
-          for m in qwen/qwen4-35b-a3b nvidia/nemotron-3-ultra-550b-a55b moonshotai/kimi-k3.1-pro z-ai/glm-5.3-flash minimaxai/minimax-m3.1-flash nvidia/nemotron-3.5-super-vl-120b-a12b; do
-            echo "== $m"
-            curl -s -o body.txt -D h.txt -w "%{http_code}\n" https://integrate.api.nvidia.com/v1/chat/completions \
-              -H "Authorization: Bearer $K" -H "Content-Type: application/json" \
-              -d "{\"model\":\"$m\",\"messages\":[{\"role\":\"user\",\"content\":\"Say OK\"}],\"max_tokens\":8}" --max-time 90 || echo curl-failed
-            grep -i -E "ratelimit|retry-after|x-.*limit" h.txt || true
-            head -c 300 body.txt; echo
-          done
+          cat > p.py <<'P'
+          import json,os,time,urllib.request,urllib.error,concurrent.futures as cf,collections
+          U="https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+          T=[{"type":"function","function":{"name":"bash","description":"Run a shell command.","parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}}]
+          def ask(m,pad=0):
+            b={"model":m,"max_tokens":2000,"messages":[{"role":"system","content":"You are a senior licensed engineer working in a Linux container."},{"role":"user","content":"x "*pad+"List the files in /work with the tool."}],"tools":T}
+            t=time.time()
+            r=urllib.request.Request(U,data=json.dumps(b).encode(),headers={"Authorization":"Bearer "+os.environ["G"],"Content-Type":"application/json"})
+            try:
+              d=json.loads(urllib.request.urlopen(r,timeout=100).read()); x=d["choices"][0]["message"]
+              return "call" if x.get("tool_calls") else "text", d.get("usage",{}).get("prompt_tokens"), round(time.time()-t,1)
+            except urllib.error.HTTPError as e:
+              return "http%d"%e.code, " ".join(e.read().decode("utf-8","replace").split())[:1200], round(time.time()-t,1)
+            except Exception as e: return "err",str(e)[:100],round(time.time()-t,1)
+          for m in "gemma-4-26b-a4b-it gemini-3.8-flash gemini-4-neon gemini-4-argon gemini-4-carbon gemini-4-hydrogen gemini-3.1-pro-preview".split():
+            print("ONE",m,ask(m),flush=True)
+          print("BIG gemma 60k",ask("gemma-4-26b-a4b-it",60000),flush=True)
+          with cf.ThreadPoolExecutor(10) as ex: r=list(ex.map(lambda i:ask("gemma-4-26b-a4b-it"),range(40)))
+          print("BURST gemma",dict(collections.Counter(x[0] for x in r)))
+          bad=[x for x in r if x[0].startswith("http")]
+          if bad: print("SAMPLE",bad[0])
+          P
+          python3 p.py
