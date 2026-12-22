@@ -56,13 +56,32 @@ def as_text(messages):
   return out
 
 
-SEE = {"role": "user", "content": "Before going on: which span does notes.txt give for beam B1? Answer in words only, no tools."}
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+os.environ.setdefault("MODEL_BASE_URL", "http://unused/v1")
+os.environ.setdefault("MODEL_API_KEY", "unused")
+import harness  # noqa: E402
+
+SYS = harness.SYSTEM.format(workdir="/work", mcp="", minutes=200)
+REM = "\n[Next: one function call, functions.bash with a command. No other tool exists.]"
+
+
+def real(tool="bash", rem="", key="command"):
+  m = convo(tool, key=key)
+  m[0]["content"] = SYS
+  m[-1]["content"] += rem
+  return m
+
+
+H = {**B, "reasoning_effort": "high"}
+PY = fn("python", "Run Python code in the task container; print results.", code=S)
 V = {
-    "bash_only": {**B, "messages": convo("bash"), "tools": [BASH], "reasoning_effort": "high"},
-    "text_high": {**B, "messages": as_text(convo("bash")), "reasoning_effort": "high"},
-    "text_med": {**B, "messages": as_text(convo("bash")), "reasoning_effort": "medium"},
-    "see_tools": {**B, "messages": convo("bash") + [SEE], "tools": [BASH], "reasoning_effort": "high"},
-    "see_text": {**B, "messages": as_text(convo("bash")) + [SEE], "reasoning_effort": "high"},
+    "h4": {**H, "messages": real(), "tools": harness.TOOLS},
+    "h4_rem": {**H, "messages": real(rem=REM), "tools": harness.TOOLS},
+    "h1": {**H, "messages": real(), "tools": [BASH]},
+    "h1_rem": {**H, "messages": real(rem=REM), "tools": [BASH]},
+    "h1_med": {**H, "messages": real(), "tools": [BASH], "reasoning_effort": "medium"},
+    "h_py": {**H, "messages": real(), "tools": [BASH, PY]},
+    "h_exec": {**H, "messages": real("exec"), "tools": [fn("exec", "Run a bash command in the task container.", command=S)]},
 }
 
 
@@ -92,6 +111,6 @@ for v in V:
   got = [futs[v, i].result() for i in range(N)]
   print(f"RESULT {v:10s}", dict(collections.Counter(k for k, _ in got)))
   for k, raw in got:
-    if shown[v, k] < 2:
+    if shown[v, k] < 1 and k != "call":
       shown[v, k] += 1
       print("   sample", k, raw)
