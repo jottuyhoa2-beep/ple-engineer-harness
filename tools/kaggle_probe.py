@@ -72,24 +72,46 @@ def real(tool="bash", rem="", key="command"):
   return m
 
 
-H = {**B, "reasoning_effort": "high", "tools": [BASH]}
-PARTS = [x for x in SYS.split("\n\n") if x.strip()]
+FENCE = """
+
+How to act: you have no function tools in this session. Every reply is a final answer in this exact form:
+```bash
+<shell commands; use heredocs to write files or run python3>
+```
+END OF ACTION
+The commands are run and their output comes back as the next message. Do not describe what you will do: put it in the block. When all work is finished, reply with the line TASK COMPLETE and a short summary instead."""
+JS = """
+
+How to act: you have no function tools in this session. Every reply is a final answer that is one JSON object:
+{"action": "bash", "command": "<shell commands; use heredocs to write files or run python3>", "end": "end of action"}
+The command is run and its output comes back as the next message. When all work is finished, reply with {"action": "finish", "command": "<short summary>", "end": "end of action"} instead."""
+SCHEMA = {"type": "object", "additionalProperties": False, "required": ["action", "command", "end"], "properties": {
+    "action": {"type": "string", "enum": ["bash", "finish"]}, "command": S, "end": S}}
 
 
-def with_sys(text):
-  m = convo("bash")
-  m[0]["content"] = text
-  return {**H, "messages": m}
+def proto(how, js):
+  out = [{"role": "system", "content": SYS + how}]
+  for m in convo("bash")[1:]:
+    if m["role"] == "tool":
+      out.append({"role": "user", "content": "Output of the command:\n" + m["content"]})
+    elif m.get("tool_calls"):
+      cmd = json.loads(m["tool_calls"][0]["function"]["arguments"])["command"]
+      out.append({"role": "assistant", "content": json.dumps({"action": "bash", "command": cmd, "end": "end of action"}) if js
+                  else f"```bash\n{cmd}\n```\nEND OF ACTION"})
+    else:
+      out.append(m)
+  return out
 
 
-SHORT = "You are an engineer working in a Linux container through tools. Inspect the files, then write the deliverable."
-V = {"short": with_sys(SHORT)}
-for i, x in enumerate(PARTS):
-  print(f"PART {i} {len(x)} chars: {x[:70]!r}")
-  V[f"upto{i}"] = with_sys("\n\n".join(PARTS[:i + 1]))
-  V[f"only{i}"] = with_sys(SHORT + "\n\n" + x)
-V["user_role"] = with_sys(SHORT)
-V["user_role"]["messages"][1]["content"] = SYS + "\n\n# Task\n" + V["user_role"]["messages"][1]["content"]
+H = {**B, "reasoning_effort": "high"}
+V = {
+    "fence_high": {**H, "messages": proto(FENCE, False)},
+    "fence_med": {**H, "messages": proto(FENCE, False), "reasoning_effort": "medium"},
+    "json_high": {**H, "messages": proto(JS, True)},
+    "json_obj": {**H, "messages": proto(JS, True), "response_format": {"type": "json_object"}},
+    "json_schema": {**H, "messages": proto(JS, True), "response_format": {
+        "type": "json_schema", "json_schema": {"name": "action", "strict": True, "schema": SCHEMA}}},
+}
 
 
 def ask(body):
@@ -105,9 +127,14 @@ def ask(body):
   kind = "call" if m.get("tool_calls") else "harmony" if "<|" in (m.get("content") or "") else "text" if (m.get("content") or "").strip() else "BLANK"
   if kind == "text" and "```" in m["content"]:
     kind = "block"
+  try:
+    if kind == "text" and json.loads(m["content"])["command"]:
+      kind = "json-ok"
+  except (ValueError, KeyError, TypeError):
+    pass
   if kind == "text" and "6.4" in m["content"]:
     kind = "text-6.4"
-  return kind, json.dumps(m)[:700]
+  return kind, json.dumps(m)[:1500]
 
 
 N = int(sys.argv[1]) if len(sys.argv) > 1 else 10
@@ -117,7 +144,7 @@ shown = collections.Counter()
 for v in V:
   got = [futs[v, i].result() for i in range(N)]
   print(f"RESULT {v:10s}", dict(collections.Counter(k for k, _ in got)))
-  for k, raw in got[:0]:
-    if shown[v, k] < 1 and k != "call":
+  for k, raw in got:
+    if shown[v, k] < 2 and k != "call":
       shown[v, k] += 1
       print("   sample", k, raw)
