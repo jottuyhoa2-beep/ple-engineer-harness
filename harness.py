@@ -701,6 +701,127 @@ def leaked_call(text: str, names: set[str]) -> tuple[str, str] | None:
   return (name, json.dumps(args)) if name in names else None
 
 
+# Models whose tool calls some servers lose (gpt-oss through a harmony parser:
+# almost every call vanished with this system prompt) act through one
+# schema-constrained JSON object per turn instead of the `tools` parameter.
+JSON_ACTIONS = os.environ.get("JSON_ACTIONS", "auto")
+JSON_MODELS = ("gpt-oss",)
+ACTION_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["action", "target", "text", "end"],
+    "properties": {
+        "action": {
+            "type": "string",
+            "enum": ["bash", "write_file", "read_file", "tool", "finish"],
+        },
+        "target": {"type": "string"},
+        "text": {"type": "string"},
+        "end": {"type": "string"},
+    },
+}
+ACTION_DOC = """
+
+How to act in this session: every reply is one JSON object and nothing else:
+{"action": "...", "target": "...", "text": "...", "end": "end of action"}
+- "bash": run the shell commands in "text" (each call starts a new shell in the working directory; python3 heredocs are fine). "target" is empty, or a time limit in seconds (default 120).
+- "write_file": write "text" as the whole content of the file at path "target".
+- "read_file": read the text file at path "target"; "text" is empty.
+- "finish": all work is done; "text" is your final answer. This is what "answer without calling a tool" means.
+One action per reply; its result comes back in the next message. Act, do not announce: the next step goes into the action itself. Wherever a tool such as edit_file is mentioned, use a short python3 script through "bash"."""
+
+
+def action_doc(tools: list[dict[str, Any]]) -> str:
+  """Describes the JSON action format, with the task's own tools if any."""
+  own = [
+      t["function"]
+      for t in tools
+      if t["function"]["name"]
+      not in ("bash", "read_file", "write_file", "edit_file")
+  ]
+  if not own:
+    return ACTION_DOC + '\nThere are no other tools; never use "tool".'
+  return (
+      ACTION_DOC
+      + '\n- "tool": run one of the tools below; "target" is its name and'
+      ' "text" its arguments as a JSON object.\n'
+      + "\n".join(
+          json.dumps({
+              "name": f["name"],
+              "description": f.get("description", ""),
+              "parameters": f.get("parameters", {}),
+          })
+          for f in own
+      )
+  )
+
+
+def action_json(name: str, arguments: str) -> str:
+  """Writes a tool call of the history as the JSON action it came from."""
+  try:
+    args = json.loads(arguments)
+  except ValueError:
+    args = {}
+  if not isinstance(args, dict):
+    args = {}
+  if name == "bash":
+    out = ("bash", str(args.get("timeout_sec") or ""), args.get("command", ""))
+  elif name in ("write_file", "read_file"):
+    out = (name, args.get("path", ""), args.get("content", ""))
+  else:
+    out = ("tool", name, json.dumps(args))
+  return json.dumps(
+      dict(zip(("action", "target", "text", "end"), (*out, "end of action"))),
+      ensure_ascii=False,
+  )
+
+
+def action_messages(
+    messages: list[dict[str, Any]], doc: str
+) -> list[dict[str, Any]]:
+  """Converts the conversation to plain messages with JSON actions."""
+  out = []
+  for m in messages:
+    if m["role"] == "system":
+      out.append({"role": "system", "content": m["content"] + doc})
+    elif m["role"] == "tool":
+      out.append({"role": "user", "content": "Result:\n" + m["content"]})
+    elif m["role"] == "assistant":
+      calls = [
+          action_json(c["function"]["name"], c["function"]["arguments"])
+          for c in m.get("tool_calls") or []
+      ]
+      text = "\n".join(calls) or action_answer(m.get("content") or "")
+      out.append({"role": "assistant", "content": text})
+    else:
+      out.append({"role": m["role"], "content": m["content"]})
+  return out
+
+
+def action_answer(text: str) -> str:
+  return json.dumps(
+      {"action": "finish", "target": "", "text": text, "end": "end of action"},
+      ensure_ascii=False,
+  )
+
+
+def read_action(text: str) -> tuple[str, str, str] | None:
+  """Parses the first JSON action in `text`: (action, target, text) or None."""
+  start = text.find("{")
+  if start < 0:
+    return None
+  try:
+    obj, _ = json.JSONDecoder(strict=False).raw_decode(text[start:])
+  except ValueError:
+    return None
+  if not isinstance(obj, dict) or not isinstance(obj.get("text", ""), str):
+    return None
+  action, target = str(obj.get("action", "")), str(obj.get("target", ""))
+  if action not in ACTION_SCHEMA["properties"]["action"]["enum"]:
+    return None
+  return action, target.strip(), obj.get("text", "")
+
+
 class MCPServer(taskbridge.MCPClient):
   """Client wrapper for a single task MCP server and its discovered tools."""
 
@@ -963,6 +1084,10 @@ class Agent:
     self.next_draft_time = float("inf")
     self.draft_seen = False
     self.start_left = None
+    self.json_actions = JSON_ACTIONS == "1" or (
+        JSON_ACTIONS == "auto" and any(m in MODEL.lower() for m in JSON_MODELS)
+    )
+    self.json_schema = True  # until the endpoint refuses response_format
     self.no_file_pushes = 0
     self.review_calls = None  # tool_calls when the last review was asked for
     self.idle_reviews = 0
@@ -1446,6 +1571,7 @@ class Agent:
     """
     reserve = self.finish_margin if reserve is None else reserve
     waits = iter(RETRY_WAITS)
+    plain = re.compile(r"response_format|json_schema|structured output", re.I)
     while True:
       try:
         gap = _last_call[0] + MIN_CALL_SEC - time.monotonic()
@@ -1459,6 +1585,16 @@ class Agent:
         return reply
       except openai.APIStatusError as exc:
         degraded = exc.status_code == 400 and "DEGRADED" in str(exc)
+        if (
+            exc.status_code == 400
+            and self.json_actions
+            and self.json_schema
+            and plain.search(str(exc))
+        ):
+          # the format is still described in the prompt
+          self.json_schema = False
+          await self.session.log("endpoint refuses response_format; going on without")
+          continue
         if (
             exc.status_code == 400
             and not degraded
@@ -1726,11 +1862,30 @@ class Agent:
       if self.responses:
         await self.respond(reply, messages, tool_choice)
         return
+      act = self.json_actions and tool_choice != "none"
+      if not self.json_actions:
+        how = {"tools": self.tools, "tool_choice": tool_choice}
+      elif act and self.json_schema:
+        how = {
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "action",
+                    "strict": True,
+                    "schema": ACTION_SCHEMA,
+                },
+            }
+        }
+      else:
+        how = {}
       stream = await client.chat.completions.create(
           model=MODEL,
-          messages=marked(messages),
-          tools=self.tools,
-          tool_choice=tool_choice,
+          messages=(
+              action_messages(messages, action_doc(self.tools) if act else "")
+              if self.json_actions
+              else marked(messages)
+          ),
+          **how,
           stream=True,
           stream_options={"include_usage": True},
           **self.effort,
@@ -1774,11 +1929,57 @@ class Agent:
       ):
         raise
       raise StreamBadRequest(said["message"]) from exc
+    if self.json_actions and tool_choice != "none" and reply.text:
+      await self.unpack_action(reply)
     for n, call in reply.calls.items():
       call["id"] = call["id"] or f"call_{n}_{len(self.messages)}"
       # some open models leak chat-template tokens into it
       call["name"] = call["name"].split("<|")[0].strip()
     return reply
+
+  async def unpack_action(self, reply: Reply) -> None:
+    """Turns a JSON action in `reply.text` into a tool call or the answer."""
+    raw, reply.text = reply.text, ""
+    parsed = read_action(raw)
+    if parsed is None:
+      if reply.finish == "length":
+        # reported back as a cut-off call, with advice to write in parts
+        name, arguments = "write_file", raw
+      else:
+        await self.session.log(f"unreadable action: {raw[:200]!r}")
+        return
+    else:
+      action, target, text = parsed
+      if action == "finish":
+        reply.text = text
+        return
+      name = action
+      if action == "bash":
+        args = {"command": text}
+        if target.isdigit() and int(target) > 0:
+          args["timeout_sec"] = int(target)
+      elif action == "write_file":
+        args = {"path": target, "content": text}
+      elif action == "read_file":
+        args = {"path": target}
+      else:
+        name = target or "tool"
+        try:
+          args = json.loads(text or "{}")
+        except ValueError:
+          args = text
+      arguments = args if isinstance(args, str) else json.dumps(args)
+    reply.calls = {
+        0: {
+            "id": f"call_{self.tool_calls}",
+            "name": name,
+            "arguments": arguments,
+            "extra": {},
+            "function_extra": {},
+        }
+    }
+    if reply.finish == "stop":
+      reply.finish = "tool_calls"
 
   async def respond(
       self, reply: Reply, messages: list[dict[str, Any]], tool_choice: str
