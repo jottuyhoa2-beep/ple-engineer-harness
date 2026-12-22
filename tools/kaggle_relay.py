@@ -133,6 +133,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
           continue
         log(f"upstream {e.code}: {body[:200]}")
         record({"t": time.time(), "model": req["model"], "error": e.code})
+        if e.code in (402, 403) and ("quota" in body.lower() or "budget" in body.lower()):
+          return self.fail(429, "daily proxy quota used up")  # the harness waits and retries
         return self.fail(e.code, body[:2000])
       except Exception as e:  # noqa: BLE001
         log(f"upstream error: {e}")
