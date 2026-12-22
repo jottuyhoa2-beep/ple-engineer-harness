@@ -86,6 +86,8 @@ jobs:
           sed -i "s#^model_api:.*#model_api: ${{ inputs.model_api }}#" submission.yaml
           case "${{ inputs.local_model && 'local' || inputs.model_api }}" in
             local)  # a small context and short outputs suit a CPU server
+              # the kit needs a public URL here; --model-base-url below replaces it
+              sed -i "/^model_api:/a model_base_url: https://llm.example.org/v1" submission.yaml
               sed -i 's/^  COMPACT_AT_TOKENS:.*/  COMPACT_AT_TOKENS: "40000"/' submission.yaml
               echo '  MAX_OUTPUT_TOKENS: "8000"' >> submission.yaml;;
             openai-compatible/*)
@@ -159,7 +161,7 @@ jobs:
         if: always()
         run: |
           # The repo is public: task files and logs are encrypted to the maintainer's key, never published in clear.
-          rm -rf out/tasks
+          mkdir -p out && rm -rf out/tasks
           docker logs llm > out/llm.log 2>&1 || true
           tar czf run.tgz out
           openssl rand -hex 32 > pass.txt
