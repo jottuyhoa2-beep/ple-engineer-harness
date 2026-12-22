@@ -1,34 +1,35 @@
-name: probe-api
+# Measures self-hosted open-weight models on this runner's CPU. Sends no competition data.
+name: probe-local-model
 on: workflow_dispatch
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    env:
-      G: ${{ secrets.GEMINI_API_KEY }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        model:
+          - unsloth/gpt-oss-20b-GGUF:Q4_K_M
+          - unsloth/Qwen4-35B-A3B-GGUF:UD-Q2_K_XL
+          - unsloth/LFM2.5-24B-A2B-GGUF:UD-Q3_K_XL
     steps:
-      - name: Probe Gemini API models that entries may declare (status, limits, tool calls)
+      - name: Serve and time
         run: |
-          cat > p.py <<'P'
-          import json,os,time,urllib.request,urllib.error,concurrent.futures as cf,collections
-          U="https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+          M="${{ matrix.model }}"; nproc; free -g; lscpu | grep "Model name"
+          curl -s "https://huggingface.co/api/models/${M%%:*}/tree/main?recursive=true" | python3 -c "import json,sys;print([(f['path'],round(f['size']/1e9,1)) for f in json.load(sys.stdin) if f['path'].endswith('gguf') and f['size']<15e9])" || true
+          docker run -d --name llm -p 8080:8080 ghcr.io/ggml-org/llama.cpp:server -hf "$M" --no-mmproj --host 0.0.0.0 --port 8080 -c 65536 -np 1 -t 4 --jinja
+          for i in $(seq 180); do curl -sf localhost:8080/health >/dev/null && break; docker ps -q -f name=llm | grep -q . || break; sleep 5; done
+          docker logs llm 2>&1 | tail -15; free -g
+          cat > t.py <<'P'
+          import json,time,urllib.request
           T=[{"type":"function","function":{"name":"bash","description":"Run a shell command.","parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}}]
-          def ask(m,pad=0):
-            b={"model":m,"max_tokens":2000,"messages":[{"role":"system","content":"You are a senior licensed engineer working in a Linux container."},{"role":"user","content":"x "*pad+"List the files in /work with the tool."}],"tools":T}
+          words=" ".join(f"Beam B{i} spans {i%17+3} m and carries {i%9+2} kN/m." for i in range(400))
+          msgs=[{"role":"system","content":"You are a structural engineer working in a Linux container. Use the tool."},{"role":"user","content":words+"\nList the files in /work, then write a python script computing the maximum moment of B7."}]
+          for turn in range(3):
             t=time.time()
-            r=urllib.request.Request(U,data=json.dumps(b).encode(),headers={"Authorization":"Bearer "+os.environ["G"],"Content-Type":"application/json"})
-            try:
-              d=json.loads(urllib.request.urlopen(r,timeout=100).read()); x=d["choices"][0]["message"]
-              return "call" if x.get("tool_calls") else "text", d.get("usage",{}).get("prompt_tokens"), round(time.time()-t,1)
-            except urllib.error.HTTPError as e:
-              return "http%d"%e.code, " ".join(e.read().decode("utf-8","replace").split())[:1200], round(time.time()-t,1)
-            except Exception as e: return "err",str(e)[:100],round(time.time()-t,1)
-          for m in "gemma-4-26b-a4b-it gemini-3.8-flash gemini-4-neon gemini-4-argon gemini-4-carbon gemini-4-hydrogen gemini-3.1-pro-preview".split():
-            print("ONE",m,ask(m),flush=True)
-          print("BIG gemma 60k",ask("gemma-4-26b-a4b-it",60000),flush=True)
-          with cf.ThreadPoolExecutor(10) as ex: r=list(ex.map(lambda i:ask("gemma-4-26b-a4b-it"),range(40)))
-          print("BURST gemma",dict(collections.Counter(x[0] for x in r)))
-          bad=[x for x in r if x[0].startswith("http")]
-          if bad: print("SAMPLE",bad[0])
+            d=json.loads(urllib.request.urlopen(urllib.request.Request("http://localhost:8080/v1/chat/completions",data=json.dumps({"messages":msgs,"tools":T,"max_tokens":1500}).encode(),headers={"Content-Type":"application/json"}),timeout=900).read())
+            m=d["choices"][0]["message"]; print("TURN",turn,round(time.time()-t),"s",d.get("usage"),d.get("timings"),json.dumps(m)[:500],flush=True)
+            if not m.get("tool_calls"): break
+            msgs.append(m); msgs+=[{"role":"tool","tool_call_id":c["id"],"content":"beams.csv\nnotes.txt"} for c in m["tool_calls"]]
           P
-          python3 p.py
+          python3 t.py; free -g
