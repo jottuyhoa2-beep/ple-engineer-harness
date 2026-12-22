@@ -81,7 +81,10 @@ jobs:
           cd entry
           sed -i "s#^model_api:.*#model_api: ${{ inputs.model_api }}#" submission.yaml
           case "${{ inputs.model_api }}" in
-            openai-compatible/*) sed -i "/^model_api:/a model_base_url: ${{ inputs.model_base_url }}" submission.yaml;;
+            openai-compatible/gemini-*) sed -i "/^model_api:/a model_base_url: http://localhost:4000/v1" submission.yaml;;
+            openai-compatible/*)
+              sed -i "/^model_api:/a model_base_url: ${{ inputs.model_base_url }}" submission.yaml
+              echo '  MIN_CALL_SEC: "4"' >> submission.yaml;;  # the free endpoint limits requests per minute
           esac
           cat submission.yaml
           git config user.email ci@example.com && git config user.name ci
@@ -99,7 +102,7 @@ jobs:
           curl -s -H "Authorization: Bearer $NVIDIA_API_KEY" https://integrate.api.nvidia.com/v1/models \
             | python3 -c "import json,sys; print(sorted(m['id'] for m in json.load(sys.stdin).get('data',[])))" || true
       - name: Kaggle Model Proxy check (names and quota only)
-        if: startsWith(inputs.model_api, 'google-cloud/')
+        if: startsWith(inputs.model_api, 'google-cloud/') || startsWith(inputs.model_api, 'openai-compatible/gemini-')
         env:
           KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
         run: |
@@ -129,15 +132,16 @@ jobs:
           fi
           EXTRA=""
           case "$MODEL_API" in
-            openai-compatible/*) export MODEL_API_KEY="$NVIDIA_API_KEY"; EXTRA="";;
-            google-cloud/*)
+            openai-compatible/gemini-*|google-cloud/*)
               # Dev-only: serve the declared google-cloud model from the Kaggle Model Proxy (tools/kaggle_relay.py).
               export RELAY_KEY=$(openssl rand -hex 24) RELAY_USAGE_LOG=$PWD/relay_usage.jsonl
               [ -n "$KAGGLE_API_TOKEN" ] || { echo "KAGGLE_API_TOKEN secret is missing"; exit 1; }
               python3 entry/tools/kaggle_relay.py --check || { echo "Kaggle proxy auth failed"; exit 1; }
               (python3 entry/tools/kaggle_relay.py --port 4000 > relay.log 2>&1 &)
               sleep 5; cat relay.log
-              export MODEL_PROXY_URL=http://localhost:4000 MODEL_PROXY_KEY="$RELAY_KEY";;
+              export MODEL_API_KEY="$RELAY_KEY"
+              case "$MODEL_API" in google-cloud/*) export MODEL_PROXY_URL=http://localhost:4000 MODEL_PROXY_KEY="$RELAY_KEY";; esac;;
+            openai-compatible/*) export MODEL_API_KEY="$NVIDIA_API_KEY"; EXTRA="";;
           esac
           cd ple
           uv run python eval/run.py ../entry --tasks "${{ matrix.task }}" --trials 1 --no-export --out ../out $EXTRA || true

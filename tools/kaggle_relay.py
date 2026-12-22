@@ -29,6 +29,7 @@ import urllib.request
 
 ALIASES = {
     "gpt-oss-120b": "openai/gpt-oss-120b",
+    "gemini-3-flash-preview": "google/gemini-3-flash-preview",
 }
 LOCK = threading.Lock()
 CRED = {"url": None, "key": None, "t": 0.0}
@@ -153,14 +154,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
     base = {"id": d.get("id", "relay"), "object": "chat.completion.chunk",
             "created": d.get("created", int(time.time())), "model": d.get("model", req["model"])}
     first = {"role": "assistant", "content": msg.get("content") or ""}
-    for k in ("reasoning_content", "reasoning"):
-      if msg.get(k):
-        first[k] = msg[k]
+    for k, v in msg.items():  # reasoning, thought signatures and the like
+      if k not in ("role", "content", "tool_calls", "refusal") and v:
+        first[k] = v
     chunks = [{**base, "choices": [{"index": 0, "delta": first, "finish_reason": None}]}]
     for n, tc in enumerate(msg.get("tool_calls") or []):
       fn = tc.get("function") or {}
       chunks.append({**base, "choices": [{"index": 0, "finish_reason": None, "delta": {"tool_calls": [{
-          "index": n, "id": tc.get("id") or f"call_{n}", "type": "function",
+          **tc, "index": n, "id": tc.get("id") or f"call_{n}", "type": "function",
           "function": {"name": fn.get("name", ""), "arguments": fn.get("arguments") or "{}"}}]}}]})
     finish = choice.get("finish_reason") or ("tool_calls" if msg.get("tool_calls") else "stop")
     chunks.append({**base, "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]})
