@@ -37,15 +37,32 @@ def convo(tool, sys_extra="", key="command", ids="call_1"):
 
 HINT = " Only the listed functions exist. There is no container.exec, python or browser tool: call functions.bash for every command."
 B = {"model": "openai/gpt-oss-120b", "stream": False, "max_tokens": 16000}
+TEXT_SYS = (
+    "You are an engineer working in a Linux container. To act, reply with exactly one fenced block:\n"
+    "```bash\n<commands>\n```\nIts output comes back in the next message. To create a file use a heredoc in the block."
+    " When all work is finished, reply with a line DONE followed by a short summary and no fenced block.")
+
+
+def as_text(messages):
+  out = [{"role": "system", "content": TEXT_SYS}]
+  for m in messages[1:]:
+    if m["role"] == "tool":
+      out.append({"role": "user", "content": "Output:\n" + m["content"]})
+    elif m.get("tool_calls"):
+      cmd = list(json.loads(m["tool_calls"][0]["function"]["arguments"]).values())[0]
+      out.append({"role": "assistant", "content": f"```bash\n{cmd}\n```"})
+    else:
+      out.append(m)
+  return out
+
+
+SEE = {"role": "user", "content": "Before going on: which span does notes.txt give for beam B1? Answer in words only, no tools."}
 V = {
-    "base_high": {**B, "messages": convo("bash"), "tools": [BASH] + FILES, "reasoning_effort": "high"},
-    "medium": {**B, "messages": convo("bash"), "tools": [BASH] + FILES, "reasoning_effort": "medium"},
-    "low": {**B, "messages": convo("bash"), "tools": [BASH] + FILES, "reasoning_effort": "low"},
-    "hint_high": {**B, "messages": convo("bash", HINT), "tools": [BASH] + FILES, "reasoning_effort": "high"},
-    "required": {**B, "messages": convo("bash"), "tools": [BASH] + FILES, "reasoning_effort": "high", "tool_choice": "required"},
     "bash_only": {**B, "messages": convo("bash"), "tools": [BASH], "reasoning_effort": "high"},
-    "exec_name": {**B, "messages": convo("exec"), "tools": [fn("exec", "Run a bash command in the task container.", command=S)] + FILES, "reasoning_effort": "high"},
-    "no_max": {**{k: v for k, v in B.items() if k != "max_tokens"}, "messages": convo("bash"), "tools": [BASH] + FILES, "reasoning_effort": "high"},
+    "text_high": {**B, "messages": as_text(convo("bash")), "reasoning_effort": "high"},
+    "text_med": {**B, "messages": as_text(convo("bash")), "reasoning_effort": "medium"},
+    "see_tools": {**B, "messages": convo("bash") + [SEE], "tools": [BASH], "reasoning_effort": "high"},
+    "see_text": {**B, "messages": as_text(convo("bash")) + [SEE], "reasoning_effort": "high"},
 }
 
 
@@ -60,7 +77,11 @@ def ask(body):
     return "err", str(e)[:100]
   m = (d.get("choices") or [{}])[0].get("message") or {}
   kind = "call" if m.get("tool_calls") else "harmony" if "<|" in (m.get("content") or "") else "text" if (m.get("content") or "").strip() else "BLANK"
-  return kind, json.dumps(d)[:1100]
+  if kind == "text" and "```" in m["content"]:
+    kind = "block"
+  if kind == "text" and "6.4" in m["content"]:
+    kind = "text-6.4"
+  return kind, json.dumps(m)[:700]
 
 
 N = int(sys.argv[1]) if len(sys.argv) > 1 else 10
@@ -71,6 +92,6 @@ for v in V:
   got = [futs[v, i].result() for i in range(N)]
   print(f"RESULT {v:10s}", dict(collections.Counter(k for k, _ in got)))
   for k, raw in got:
-    if k != "call" and shown[k] < 3:
-      shown[k] += 1
+    if shown[v, k] < 2:
+      shown[v, k] += 1
       print("   sample", k, raw)
