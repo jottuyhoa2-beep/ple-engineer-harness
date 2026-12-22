@@ -641,6 +641,9 @@ HARMONY = re.compile(r"<\|(?:start|end|channel|message|call|constrain|return)\|>
 MAX_NO_FILE_PUSHES = int(os.environ.get("MAX_NO_FILE_PUSHES", "12"))
 # times an answer to a review prompt that ran no tool is sent back, per review
 MAX_IDLE_REVIEW_PUSHES = 2
+# consecutive blank or garbled turns that end the run; every fourth one adds a
+# reminder, the others sample the same context again
+MAX_BLANK_TURNS = int(os.environ.get("MAX_BLANK_TURNS", "24"))
 
 
 def leaked_call(text: str, names: set[str]) -> tuple[str, str] | None:
@@ -663,9 +666,14 @@ def leaked_call(text: str, names: set[str]) -> tuple[str, str] | None:
   if tagged and not body:  # a trailing <|call|>
     parts = [p.strip() for p in HARMONY.split(text) if p.strip()]
     body = parts[-1] if parts else ""
+  if tagged and "{" in body:
+    body = body[body.index("{"):]
   try:
-    args = json.loads(body)
+    # a tagged call may have stray text after its JSON object
+    args, end = json.JSONDecoder(strict=False).raw_decode(body)
   except ValueError:
+    return None
+  if not tagged and body[end:].strip():
     return None
   if not isinstance(args, dict):
     return None
@@ -1113,7 +1121,9 @@ class Agent:
           }
         elif HARMONY.search(reply.text):
           # a broken call or stray control tokens: never an answer
-          await self.session.log("dropped a reply with raw control tokens")
+          await self.session.log(
+              f"dropped a garbled reply: {reply.text[:300]!r}"
+          )
           reply.text = ""
       arguments = [parse_arguments(call) for call in reply.calls.values()]
       if reply.text or reply.calls:
@@ -1219,16 +1229,23 @@ class Agent:
           )
           await self.session.log(f"review pass {self.reviews}")
           continue
-        if visible(reply.text) or nudges >= 5:
+        if visible(reply.text) or nudges >= MAX_BLANK_TURNS:
           return text or self.session.final_message
         nudges += 1  # only consecutive empty turns end the run
-        self.messages.append({
-            "role": "user",
-            "content": (
-                "Continue the task; when it is done, answer with "
-                "your summary of the deliverables."
-            ),
-        })
+        await self.session.log(
+            f"blank turn {nudges} (finish={reply.finish}, reasoning"
+            f" {len(reply.reasoning)} chars: {reply.reasoning[-200:]!r})"
+        )
+        if nudges % 4 == 0:
+          self.messages.append({
+              "role": "user",
+              "content": (
+                  "Your last replies were empty. Continue the task with one"
+                  " function call to bash, read_file, write_file or edit_file;"
+                  " when everything is done, answer with your summary of the"
+                  " deliverables."
+              ),
+          })
         continue
       nudges, head = 0, ""
       for call, args in zip(reply.calls.values(), arguments):
